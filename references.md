@@ -2,7 +2,7 @@
 
 이 책은 안드레이 카파시의 공개 강의와 인터뷰를 중요한 출발점으로 삼습니다. 그렇지만 이 책은 강의록이나 인터뷰를 그대로 옮긴 번역본이 아닙니다. 카파시가 LLM과 에이전트를 설명할 때 사용하는 큰 흐름, 직관, 몇몇 예시를 바탕으로 삼되, 고려대학교 보건과학대학 바이오시스템의과학부 1학년 학생들이 읽을 수 있도록 한국어 산문으로 다시 구성한 해설서입니다.
 
-본문에서 카파시의 설명 순서나 특정 예시를 직접 따라가는 곳에는 가까운 자리에 출처를 표시합니다. 본문 인용 링크는 가능한 한 참고문헌 페이지가 아니라 영상의 해당 시점으로 바로 연결합니다. 직접 인용은 필요한 경우에만 짧게 사용하고, 대부분의 설명은 의생명과학 학생을 위한 맥락에 맞추어 다시 씁니다.
+본문에서 카파시의 설명 순서나 특정 예시를 직접 따라가는 곳에는 그 문장 가까이에 출처를 표시합니다. 본문 인용 링크는 가능한 한 참고문헌 페이지가 아니라 영상의 해당 시점으로 바로 연결합니다. 직접 인용은 필요한 경우에만 짧게 사용하고, 대부분의 설명은 의생명과학 학생을 위한 맥락에 맞추어 다시 씁니다.
 
 본문의 영상 인용은 독자의 읽기 흐름을 끊지 않기 위해 ` ([링크](...))`처럼 앞말과 한 칸 띄어 표시합니다. 시간 정보는 문장 안에 쓰지 않고, YouTube URL의 `t=` 값 안에만 남깁니다.
 
@@ -16,7 +16,7 @@ https://www.youtube.com/watch?v=7xTGNNLPyMI
 
 이 책에서 LLM의 전체 제작 과정, 토큰화, 사전학습, Transformer, assistant로의 후속 훈련, hallucination, 문맥 창, 도구 사용, reasoning model, reinforcement learning을 설명할 때 가장 자주 참고하는 자료입니다.
 
-주요 연결 지점:
+주요 참고 시점:
 
 - 00:00:00: 전체 강의의 문제의식 ([링크](https://www.youtube.com/watch?v=7xTGNNLPyMI&t=0s))
 - 00:01:47: FineWeb과 Common Crawl ([링크](https://www.youtube.com/watch?v=7xTGNNLPyMI&t=107s))
@@ -36,7 +36,7 @@ https://www.youtube.com/watch?v=lXUZvyajciY
 
 이 책에서 "에이전트의 해"가 아니라 "에이전트의 10년"이라는 시간 전망, AI가 생물학적 지능과 다른 방식으로 만들어진다는 관점, AI 시대의 교육과 tutor, 지식으로 가는 ramp를 설명할 때 참고하는 인터뷰입니다.
 
-주요 연결 지점:
+주요 참고 시점:
 
 - 00:00:00: "에이전트의 해"가 아니라 "에이전트의 10년"이라는 시간 전망 ([링크](https://www.youtube.com/watch?v=lXUZvyajciY&t=0s))
 - 02:00:49: 좋은 tutor의 역할 ([링크](https://www.youtube.com/watch?v=lXUZvyajciY&t=7249s))
@@ -52,7 +52,7 @@ https://www.youtube.com/watch?v=kwSVtQ7dziU&t=69s
 
 이 책에서 vibe coding, 의도 구현(manifesting), AI 에이전트, AutoResearch, 연구 자동화, 에이전트형 작업 흐름을 생각할 때 참고하는 인터뷰입니다.
 
-주요 연결 지점:
+주요 참고 시점:
 
 - 00:00:00: code라는 동사와 의도 구현(manifesting) ([링크](https://www.youtube.com/watch?v=kwSVtQ7dziU&t=0s))
 - 00:03:40: 여러 에이전트를 통한 macro action ([링크](https://www.youtube.com/watch?v=kwSVtQ7dziU&t=220s))
