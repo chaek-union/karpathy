@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADC 표적 항체 유도 전달, 세포 내 링커 절단과 치료창 안전성</title>
+</head>
+<body>
+<noscript><img src="ch15-adc-targeted-delivery.png" alt="ADC 분자가 정상 세포를 지나 암세포 항원에 결합한 뒤 리소좀에서 링커가 절단되어 페이로드를 방출하는 과정과 혈중 조기 절단 독성 대비" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 15장. 유도미사일 ADC의 표적 전달, 세포 내 리소좀 링커 절단과 혈중 조기 절단 독성 대비.
+ *
+ * 상단(안정 링커): Y자 표적 항체 + 노란 링커 + 코랄 독성 페이로드로 이루어진 ADC가
+ *   혈류를 따라 정상 세포(항원 없음)를 무사히 지나치고, 암세포 표면 항원에 정확히 결합한 뒤
+ *   세포 내 리소좀으로 들어가 링커가 절단되어 암세포 내부에만 페이로드를 방출한다.
+ * 하단(불안정 링커): 혈중에서 링커가 너무 일찍 끊어지면 독성 페이로드가 정상 세포로 퍼져
+ *   전신 독성이 발생하고 치료창이 좁아진다.
+ */
+(() => {
+  const { clamp, mix, phase, flash } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  const END = 30
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 650 : 474
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [16, 14, 690, 224],
+        botBox: [16, 250, 690, 156],
+        winBar: [16, 418, 690, 44],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [12, 10, 326, 306],
+        botBox: [12, 326, 326, 256],
+        winBar: [12, 592, 326, 46],
+      }
+    }
+  }
+
+  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function boxFrame(pen, [x, y, w, h], tint) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.16)'
+    pen.shadowBlur = 9
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = rgba(tint, 0.42)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.stroke()
+    pen.fillStyle = rgba(tint, 0.85)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
+    pen.fill()
+  }
+
+  /** 세포독성 페이로드 별 기호 */
+  function star(pen, cx, cy, r, col = CORAL, alpha = 1) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.fillStyle = rgba(col, 0.95)
+    pen.strokeStyle = rgba(INK, 0.85)
+    pen.lineWidth = 0.9
+    pen.beginPath()
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6
+      const rad = i % 2 === 0 ? r : r * 0.45
+      const px = cx + rad * Math.cos(a)
+      const py = cy + rad * Math.sin(a)
+      if (i === 0) pen.moveTo(px, py)
+      else pen.lineTo(px, py)
+    }
+    pen.closePath()
+    pen.fill()
+    pen.stroke()
+    pen.restore()
+  }
+
+  /** ADC 분자 (Y 항체 + 노란 링커 + 2개 페이로드) */
+  function drawADC(pen, cx, cy, angle = 0, attached = true, alpha = 1) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(cx, cy)
+    pen.rotate(angle)
+    pen.strokeStyle = rgba(BLUE, 0.95)
+    pen.lineWidth = 3.2
+    pen.lineCap = 'round'
+    // Y 줄기와 두 팔
+    pen.beginPath()
+    pen.moveTo(-12, 0)
+    pen.lineTo(2, 0)
+    pen.moveTo(2, 0)
+    pen.lineTo(14, -11)
+    pen.moveTo(2, 0)
+    pen.lineTo(14, 11)
+    pen.stroke()
+    if (attached) {
+      pen.strokeStyle = rgba(DEEP, 0.95)
+      pen.lineWidth = 2.0
+      pen.beginPath()
+      pen.moveTo(-6, -2)
+      pen.lineTo(-6, -13)
+      pen.moveTo(-6, 2)
+      pen.lineTo(-6, 13)
+      pen.stroke()
+      star(pen, -6, -16, 5.5, CORAL, 1)
+      star(pen, -6, 16, 5.5, CORAL, 1)
+    }
+    pen.restore()
+  }
+
+  /** 정상 세포 (표면 항원 없음) */
+  function drawNormalCell(pen, cx, cy, r, damaged, view) {
+    const col = damaged > 0.2 ? CORAL : GREEN
+    pen.fillStyle = rgba(col, 0.14 + 0.22 * damaged)
+    pen.strokeStyle = rgba(col, 0.85)
+    pen.lineWidth = 1.8
+    pen.beginPath()
+    pen.arc(cx, cy, r, 0, Math.PI * 2)
+    pen.fill()
+    pen.stroke()
+    // 핵
+    pen.fillStyle = rgba(col, 0.28)
+    pen.beginPath()
+    pen.arc(cx - 3, cy + 2, r * 0.38, 0, Math.PI * 2)
+    pen.fill()
+    txt(
+      pen,
+      cx,
+      cy + r + 15,
+      damaged > 0.35 ? view.L('정상 세포 손상 (독성)', 'Normal cell toxicity') : view.L('정상 세포 (표적 없음)', 'Normal cell (no antigen)'),
+      1,
+      { size: 11, weight: damaged > 0.35 ? 600 : 400, align: 'center', color: damaged > 0.35 ? CORAL : TEAL }
+    )
+  }
+
+  /** 암세포 (표면 항원 돌기 + 내부 리소좀) */
+  function drawTumorCell(pen, cx, cy, r, shrink, lysoFlash, view) {
+    const rr = r * (1 - 0.18 * shrink)
+    pen.save()
+    pen.fillStyle = rgba(CORAL, 0.14 + 0.16 * shrink)
+    pen.strokeStyle = rgba(CORAL, 0.9)
+    pen.lineWidth = 2.0
+    if (shrink > 0.3) pen.setLineDash([5, 3])
+    pen.beginPath()
+    pen.arc(cx, cy, rr, 0, Math.PI * 2)
+    pen.fill()
+    pen.stroke()
+    pen.setLineDash([])
+
+    // 표면 표적 항원 수용체 (왼쪽 및 위)
+    const ants = [Math.PI, Math.PI - 0.42, Math.PI + 0.42, -0.5, 0.5]
+    for (const a of ants) {
+      const ax = cx + Math.cos(a) * (rr + 7)
+      const ay = cy + Math.sin(a) * (rr + 7)
+      pen.strokeStyle = rgba(TEAL, 0.9)
+      pen.lineWidth = 2
+      pen.beginPath()
+      pen.moveTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr)
+      pen.lineTo(ax, ay)
+      pen.stroke()
+      pen.fillStyle = rgba(TEAL, 0.9)
+      pen.beginPath()
+      pen.arc(ax, ay, 3.8, 0, Math.PI * 2)
+      pen.fill()
+    }
+
+    // 내부 리소좀 소기관
+    const lx = cx - rr * 0.18
+    const ly = cy + rr * 0.12
+    pen.fillStyle = lysoFlash > 0 ? rgba(MARK, 0.55 + 0.4 * lysoFlash) : rgba(DEEP, 0.22)
+    pen.strokeStyle = rgba(DEEP, 0.9)
+    pen.lineWidth = 1.4
+    pen.beginPath()
+    pen.arc(lx, ly, rr * 0.34, 0, Math.PI * 2)
+    pen.fill()
+    pen.stroke()
+    txt(pen, lx, ly + 4, view.L('리소좀', 'Lyso'), 1, { size: 11, align: 'center', color: INK })
+
+    txt(
+      pen,
+      cx,
+      cy + r + 15,
+      shrink > 0.4 ? view.L('암세포 표적 사멸', 'Tumor cell killed') : view.L('암세포 (표적 항원)', 'Tumor cell (antigen+)'),
+      1,
+      { size: 11, weight: 600, align: 'center', color: CORAL }
+    )
+    pen.restore()
+  }
+
+  function paintTop(pen, time, view) {
+    const [x, y, w, h] = P.topBox
+    boxFrame(pen, P.topBox, TEAL)
+    txt(pen, x + 16, y + 24, view.L('안정적 링커: 암세포 표적 유도 전달과 리소좀 방출', 'Stable linker: targeted delivery & lysosomal release'), 1, { size: 12, weight: 600, color: TEAL })
+
+    const norm = P.narrow ? [x + 86, y + 114, 30] : [x + 216, y + 118, 36]
+    const tum = P.narrow ? [x + 226, y + 210, 42] : [x + 544, y + 122, 48]
+
+    // 혈류 배경 띠
+    pen.fillStyle = rgba(BLUE, 0.08)
+    pen.beginPath()
+    pen.roundRect(x + 14, y + 36, w - 28, h - 50, 8)
+    pen.fill()
+
+    drawNormalCell(pen, norm[0], norm[1], norm[2], 0, view)
+
+    const pMove = phase(time, 1.0, 7.5)   // 혈류 이동 -> 정상세포 통과 -> 암세포 항원 결합
+    const pEngulf = phase(time, 8.2, 12.2) // 세포내이입 -> 리소좀 도달
+    const pCleave = phase(time, 12.6, 15.8) // 리소좀 절단 + 페이로드 방출
+    const pKill = phase(time, 15.5, 20.0)
+    const lysoFlash = flash(time, 12.8, 1.4)
+
+    drawTumorCell(pen, tum[0], tum[1], tum[2], pKill, lysoFlash, view)
+
+    // ADC 이동 경로
+    const startPt = P.narrow ? [x + 34, y + 66] : [x + 56, y + 118]
+    const bindPt = [tum[0] - tum[2] - 20, tum[1]]
+    const lysoPt = [tum[0] - tum[2] * 0.18, tum[1] + tum[2] * 0.12]
+
+    // 점선 유도 경로(정상 세포를 지나 암세포 항원으로)
+    if (!P.narrow) {
+      pen.save()
+      pen.strokeStyle = rgba(TEAL, 0.35)
+      pen.lineWidth = 1.4
+      pen.setLineDash([5, 4])
+      pen.beginPath()
+      pen.moveTo(startPt[0], startPt[1])
+      pen.quadraticCurveTo((startPt[0] + bindPt[0]) / 2, startPt[1] - 78, bindPt[0], bindPt[1])
+      pen.stroke()
+      pen.restore()
+    }
+
+    if (pEngulf <= 0) {
+      // 정상 세포 위를 부드럽게 통과해 암세포 표면 항원으로
+      const ax = mix(startPt[0], bindPt[0], pMove)
+      const ay = P.narrow
+        ? mix(startPt[1], bindPt[1], pMove) + Math.sin(pMove * Math.PI) * 18
+        : mix(startPt[1], bindPt[1], pMove) - Math.sin(pMove * Math.PI) * 44
+      drawADC(pen, ax, ay, 0, true, 1)
+      if (pMove < 0.25) txt(pen, x + 22, y + 60, view.L('항체 + 링커 + 페이로드', 'Antibody + Linker + Payload'), 1, { size: 11, color: BLUE })
+    } else {
+      const ax = mix(bindPt[0], lysoPt[0], pEngulf)
+      const ay = mix(bindPt[1], lysoPt[1], pEngulf)
+      drawADC(pen, ax, ay, 0, pCleave < 0.2, 1 - pCleave * 0.7)
+      if (pCleave > 0.1) {
+        // 리소좀 내부에서 방출된 독성 페이로드가 암세포 내부로 확산
+        const spread = mix(4, tum[2] * 0.62, pCleave)
+        const dirs = [[1, -0.4], [-0.4, -0.9], [0.8, 0.7], [-0.6, 0.65]]
+        for (const [dx, dy] of dirs) {
+          star(pen, lysoPt[0] + dx * spread, lysoPt[1] + dy * spread, 5.5, CORAL, 1)
+        }
+      }
+    }
+  }
+
+  function paintBottom(pen, time, view) {
+    const [x, y, w, h] = P.botBox
+    boxFrame(pen, P.botBox, CORAL)
+    txt(pen, x + 16, y + 24, view.L('불안정 링커: 혈중 조기 절단과 전신 독성 위험', 'Unstable linker: premature cleavage & systemic toxicity'), 1, { size: 12, weight: 600, color: CORAL })
+
+    const norm = P.narrow ? [x + 230, y + 148, 32] : [x + 412, y + 86, 34]
+    const pEarly = phase(time, 18.0, 22.0)
+    const pDrift = phase(time, 21.8, 27.0)
+    const damaged = phase(time, 23.5, 27.5)
+
+    drawNormalCell(pen, norm[0], norm[1], norm[2], damaged, view)
+
+    // 혈류 속 ADC가 암세포에 닿기 전 링커가 끊어짐
+    const ax = P.narrow ? mix(x + 48, x + 126, pEarly) : mix(x + 76, x + 236, pEarly)
+    const ay = P.narrow ? y + 92 : y + 86
+    const snapped = pDrift > 0.05
+    drawADC(pen, ax, ay, 0, !snapped, 1)
+
+    if (snapped) {
+      // 끊어진 페이로드가 정상 세포로 확산
+      const s1x = mix(ax - 6, norm[0] - 8, pDrift)
+      const s1y = mix(ay - 14, norm[1] - 6, pDrift)
+      const s2x = mix(ax - 6, norm[0] + 10, pDrift)
+      const s2y = mix(ay + 14, norm[1] + 8, pDrift)
+      star(pen, s1x, s1y, 5.8, CORAL, 1)
+      star(pen, s2x, s2y, 5.8, CORAL, 1)
+      txt(pen, ax, ay + 34, view.L('혈중 조기 절단!', 'Early cleavage!'), 1, { size: 11, weight: 600, align: 'center', color: CORAL })
+    }
+
+    // 우측 안전성 사례 안내
+    if (!P.narrow) {
+      txt(pen, x + 590, y + 74, view.L('치료창 축소 위험', 'Narrowed window'), 0.4 + 0.6 * damaged, { size: 12, weight: 600, align: 'center', color: CORAL })
+      txt(pen, x + 590, y + 94, view.L('중증 독성 발생 시', 'Severe toxicity can'), 0.4 + 0.6 * damaged, { size: 11, align: 'center', color: INK })
+      txt(pen, x + 590, y + 111, view.L('임상 등록 중단 초래', 'halt Phase 3 trials'), 0.4 + 0.6 * damaged, { size: 11, align: 'center', color: INK })
+    }
+  }
+
+  function paint(pen, time, view) {
+    const { W, H, winBar } = P
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    paintTop(pen, time, view)
+    paintBottom(pen, time, view)
+
+    // 하단 치료창 비교 바
+    boxFrame(pen, winBar, TEAL)
+    const bx = winBar[0] + 18
+    const bw = winBar[2] - 36
+    const by = winBar[1] + 12
+    const safeFrac = mix(0.54, 0.26, phase(time, 21.8, 26.5))
+    pen.fillStyle = rgba(INK, 0.12)
+    pen.fillRect(bx, by, bw * 0.22, 20)
+    pen.fillStyle = rgba(GREEN, 0.72)
+    pen.fillRect(bx + bw * 0.22, by, bw * safeFrac, 20)
+    pen.fillStyle = rgba(CORAL, 0.78)
+    pen.fillRect(bx + bw * (0.22 + safeFrac), by, bw * (0.78 - safeFrac), 20)
+
+    txt(pen, bx + bw * 0.11, by + 14, view.L('효능 부족', 'Too low'), 1, { size: 11, align: 'center', color: INK })
+    txt(pen, bx + bw * (0.22 + safeFrac / 2), by + 14, view.L('치료창', 'Window'), 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
+    txt(pen, bx + bw * (0.22 + safeFrac + (0.78 - safeFrac) / 2), by + 14, view.L('전신 독성 구간', 'Toxicity'), 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 650] : [722, 474]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 8.0) return L('항체 약물 접합체(ADC)는 표적 항원이 없는 정상 세포를 지나쳐 암세포 표면 항원에 정확히 결합한다.', 'An antibody-drug conjugate bypasses antigen-negative normal cells and locks onto target antigens on a tumor cell.')
+      if (time < 17.5) return L('암세포 안으로 들어간 ADC는 리소좀 효소 환경에서 링커가 절단되어 고독성 페이로드를 암세포 내부에만 방출한다.', 'Inside the tumor cell lysosome, the linker cleaves and releases the cytotoxic payload selectively inside the tumor.')
+      if (time < 24.0) return L('반대로 링커가 혈액 속에서 너무 일찍 끊어지면 독성 페이로드가 정상 세포로 퍼져 전신 독성을 일으킨다.', 'Conversely, if the linker cleaves prematurely in the bloodstream, free payload drifts into normal cells and causes toxicity.')
+      return L('표적 선택성과 링커 안정성이 약효와 독성 사이의 안전한 폭인 치료창의 넓이를 결정한다.', 'Target selectivity and linker stability together set the width of an ADC therapeutic window.')
+    },
+    alt: ({ L }) =>
+      L(
+        '상단에서 안정적 링커를 지닌 ADC 분자가 정상 세포를 통과해 암세포 표면 항원에 결합하고 리소좀에서 페이로드를 방출해 암세포를 사멸시키는 과정과, 하단에서 혈중 조기 절단 시 정상 세포 독성으로 치료창이 좁아지는 대비',
+        'Top: a stable-linker ADC bypasses a normal cell, binds a tumor antigen, enters the lysosome, and releases payload to kill the tumor. Bottom: premature bloodstream cleavage harms normal cells and narrows the therapeutic window.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

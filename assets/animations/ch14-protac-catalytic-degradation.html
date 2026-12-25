@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>점유 기반 저분자 억제와 PROTAC 촉매적 표적 단백질 분해 순환 비교</title>
+</head>
+<body>
+<noscript><img src="ch14-protac-catalytic-degradation.png" alt="표적 활성 홈을 1대1로 막는 점유 기반 억제제와 표적과 E3 리가아제를 연결해 프로테아좀 분해 후 재사용되는 PROTAC 촉매 순환 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 14장. 점유 기반 저분자 억제(1:1 소모) 대 PROTAC 촉매적 표적 단백질 분해(1분자 재사용).
+ *
+ * 왼쪽: 표적 단백질 4개 가운데 저분자 억제제 1분자는 활성 홈 1개만 막아 나머지 3개는 계속 작동하며,
+ *       약물이 잠깐 떨어지면 막혔던 표적도 다시 활성을 띤다.
+ * 오른쪽: 아령 모양 PROTAC 단 1분자가 표적 단백질과 E3 리가아제를 연결해 유비퀴틴 꼬리표를 달고,
+ *         프로테아좀 통으로 표적을 보내 분해한 뒤 멀쩡히 방출되어 다음 표적 2번, 3번을 연쇄 분해한다.
+ */
+(() => {
+  const { clamp, mix, phase, flash } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  const END = 30
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 652 : 474
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font,
+        leftBox: [16, 14, 290, 396],
+        rightBox: [320, 14, 386, 396],
+        bar: [16, 420, 690, 42],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font,
+        leftBox: [12, 10, 326, 224],
+        rightBox: [12, 244, 326, 344],
+        bar: [12, 598, 326, 44],
+      }
+    }
+  }
+
+  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function panel(pen, [x, y, w, h], tint) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.16)'
+    pen.shadowBlur = 9
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = rgba(tint, 0.42)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.stroke()
+    pen.fillStyle = rgba(tint, 0.85)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
+    pen.fill()
+  }
+
+  /** 오목한 활성 홈이 있는 표적 단백질 */
+  function drawTarget(pen, cx, cy, r, active, alpha = 1, ubCount = 0) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    const col = active ? CORAL : BLUE
+    pen.fillStyle = rgba(col, active ? 0.25 : 0.16)
+    pen.strokeStyle = rgba(col, 0.92)
+    pen.lineWidth = 1.8
+    pen.beginPath()
+    pen.arc(cx, cy, r, 0.48, Math.PI * 2 - 0.48)
+    pen.lineTo(cx + r * 0.2, cy)
+    pen.closePath()
+    pen.fill()
+    pen.stroke()
+
+    // 활성 상태면 바깥 신호 파문 표시
+    if (active) {
+      pen.strokeStyle = rgba(CORAL, 0.45)
+      pen.lineWidth = 1.2
+      pen.beginPath()
+      pen.arc(cx, cy, r + 5, -0.7, 0.7)
+      pen.stroke()
+    }
+    // 유비퀴틴(Ub) 사슬 꼬리표
+    for (let i = 0; i < ubCount; i++) {
+      const ux = cx - r * 0.5 - i * 9
+      const uy = cy - r * 0.85 - i * 7
+      pen.fillStyle = rgba(MARK, 0.95)
+      pen.strokeStyle = rgba(DEEP, 0.95)
+      pen.lineWidth = 1.1
+      pen.beginPath()
+      pen.arc(ux, uy, 5.2, 0, Math.PI * 2)
+      pen.fill()
+      pen.stroke()
+    }
+    pen.restore()
+  }
+
+  /** 1:1 소분자 억제제 쐐기 */
+  function drawInhibitor(pen, cx, cy, alpha = 1) {
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.fillStyle = rgba(BLUE, 0.92)
+    pen.strokeStyle = rgba(INK, 0.85)
+    pen.lineWidth = 1.1
+    pen.beginPath()
+    pen.moveTo(cx - 8, cy)
+    pen.lineTo(cx + 7, cy - 8)
+    pen.lineTo(cx + 12, cy)
+    pen.lineTo(cx + 7, cy + 8)
+    pen.closePath()
+    pen.fill()
+    pen.stroke()
+    pen.restore()
+  }
+
+  /** 아령 모양 이중 기능 PROTAC 분자 */
+  function drawProtac(pen, cx, cy, angle = 0, glow = 0) {
+    pen.save()
+    pen.translate(cx, cy)
+    pen.rotate(angle)
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.65 * glow)
+      pen.beginPath()
+      pen.ellipse(0, 0, 26, 13, 0, 0, Math.PI * 2)
+      pen.fill()
+    }
+    pen.strokeStyle = rgba(INK, 0.92)
+    pen.lineWidth = 2.6
+    pen.beginPath()
+    pen.moveTo(-14, 0)
+    pen.lineTo(14, 0)
+    pen.stroke()
+    // 표적 결합 머리 (좌)
+    pen.fillStyle = rgba(GREEN, 0.95)
+    pen.strokeStyle = rgba(INK, 0.85)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.arc(-15, 0, 6.8, 0, Math.PI * 2)
+    pen.fill()
+    pen.stroke()
+    // E3 결합 머리 (우)
+    pen.fillStyle = rgba(TEAL, 0.95)
+    pen.beginPath()
+    pen.arc(15, 0, 6.8, 0, Math.PI * 2)
+    pen.fill()
+    pen.stroke()
+    pen.restore()
+  }
+
+  /** E3 유비퀴틴 리가아제 초승달 기구 */
+  function drawE3(pen, cx, cy, view) {
+    pen.fillStyle = rgba(BLUE, 0.22)
+    pen.strokeStyle = rgba(BLUE, 0.92)
+    pen.lineWidth = 1.8
+    pen.beginPath()
+    pen.arc(cx, cy, 24, -Math.PI * 0.72, Math.PI * 0.72)
+    pen.arc(cx - 8, cy, 16, Math.PI * 0.6, -Math.PI * 0.6, true)
+    pen.closePath()
+    pen.fill()
+    pen.stroke()
+    txt(pen, cx + 11, cy + 4, 'E3', 1, { size: 11, weight: 600, align: 'center', color: BLUE })
+    txt(pen, cx + 4, cy + 38, view.L('E3 리가아제', 'E3 ligase'), 1, { size: 11, align: 'center', color: BLUE })
+  }
+
+  /** 프로테아좀 4단 원통 분쇄기 + 분해 조각 */
+  function drawProteasome(pen, cx, cy, burst, view) {
+    const rings = [DEEP, CORAL, CORAL, DEEP]
+    for (let i = 0; i < 4; i++) {
+      const ry = cy - 18 + i * 11
+      pen.fillStyle = rgba(rings[i], 0.82)
+      pen.strokeStyle = rgba(INK, 0.78)
+      pen.lineWidth = 1.1
+      pen.beginPath()
+      pen.roundRect(cx - 20, ry, 40, 9.5, 4)
+      pen.fill()
+      pen.stroke()
+    }
+    if (burst > 0) {
+      for (let k = 0; k < 6; k++) {
+        const ang = (k / 6) * Math.PI + 0.2
+        const dist = 10 + burst * 20
+        pen.fillStyle = rgba(CORAL, 1 - burst * 0.7)
+        pen.beginPath()
+        pen.arc(cx + Math.cos(ang) * dist, cy + 28 + Math.sin(ang) * dist * 0.6, 3.2, 0, Math.PI * 2)
+        pen.fill()
+      }
+    }
+    txt(pen, cx, cy + 48, view.L('프로테아좀 분쇄기', 'Proteasome'), 1, { size: 11, align: 'center', color: CORAL })
+  }
+
+  function paintLeft(pen, time, view) {
+    const [x, y, w, h] = P.leftBox
+    panel(pen, P.leftBox, BLUE)
+    txt(pen, x + 16, y + 25, view.L('기존 1:1 점유 기반 억제', '1:1 Occupancy inhibition'), 1, { size: 13, weight: 600, color: BLUE })
+
+    const r = P.narrow ? 13 : 19
+    const slots = P.narrow
+      ? [
+          [x + 68, y + 72], [x + 196, y + 72], [x + 68, y + 132], [x + 196, y + 132],
+        ]
+      : [
+          [x + 74, y + 104], [x + 206, y + 104],
+          [x + 74, y + 218], [x + 206, y + 218],
+        ]
+
+    // 1분자 억제제가 1번 표적에 결합 -> 중간에 잠깐 탈락(15~19초) -> 재결합
+    const dockIn = phase(time, 1.5, 4.0)
+    const detach = phase(time, 14.5, 16.5) * (1 - phase(time, 18.0, 20.0))
+    const bound = dockIn * (1 - detach)
+
+    slots.forEach(([sx, sy], i) => {
+      const blocked = i === 0 && bound > 0.75
+      drawTarget(pen, sx, sy, r, !blocked, 1, 0)
+      txt(pen, sx, sy + r + 15, i === 0 ? (blocked ? view.L('일시 차단', 'Blocked') : view.L('재작동', 'Active')) : view.L('계속 활성', 'Active'), 1, {
+        size: 11,
+        align: 'center',
+        color: blocked ? BLUE : CORAL,
+      })
+    })
+
+    // 1분자 억제제 위치
+    const [t0x, t0y] = slots[0]
+    const ix = mix(t0x + 48, t0x + 12, bound)
+    const iy = mix(t0y - 26, t0y, bound)
+    drawInhibitor(pen, ix, iy, 1)
+    txt(pen, ix + 14, iy - 12, view.L('억제제 1분자', '1 inhibitor'), 1, { size: 11, color: BLUE })
+
+    // 하단 요약 지표
+    const statY = y + h - 42
+    pen.fillStyle = rgba(CORAL, 0.1)
+    pen.beginPath()
+    pen.roundRect(x + 14, statY - 14, w - 28, 42, 8)
+    pen.fill()
+    txt(pen, x + w / 2, statY + 2, view.L('약물 1분자 → 최대 표적 1개만 일시 차단', '1 drug molecule blocks at most 1 target'), 1, { size: 11, weight: 600, align: 'center', color: INK })
+    txt(pen, x + w / 2, statY + 19, view.L('높은 혈중 농도를 계속 유지해야 함', 'Requires sustained high concentration'), 1, { size: 11, align: 'center', color: CORAL })
+  }
+
+  function paintRight(pen, time, view) {
+    const [x, y, w, h] = P.rightBox
+    panel(pen, P.rightBox, GREEN)
+    txt(pen, x + 16, y + 25, view.L('PROTAC 촉매적 표적 분해', 'PROTAC catalytic degradation'), 1, { size: 13, weight: 600, color: GREEN })
+
+    const r = P.narrow ? 15 : 18
+    const e3Pos = P.narrow ? [x + 258, y + 114] : [x + 296, y + 132]
+    const protPos = P.narrow ? [x + 258, y + 236] : [x + 296, y + 274]
+    const queue = P.narrow
+      ? [
+          [x + 68, y + 84],
+          [x + 68, y + 150],
+          [x + 68, y + 216],
+          [x + 136, y + 216],
+        ]
+      : [
+          [x + 70, y + 104],
+          [x + 70, y + 178],
+          [x + 70, y + 252],
+          [x + 146, y + 252],
+        ]
+    const dockPos = P.narrow ? [x + 196, y + 114] : [x + 224, y + 132]
+
+    // 3회 촉매 순환 (표적 0, 1, 2 차례로 분해, 표적 3 대기)
+    // 각 사이클 길이 8.2초: [2.0..10.2], [10.6..18.8], [19.2..27.4]
+    const cycles = [
+      { start: 2.0, idx: 0 },
+      { start: 10.6, idx: 1 },
+      { start: 19.2, idx: 2 },
+    ]
+    let degraded = 0
+    let protacX = dockPos[0] + 32
+    let protacY = dockPos[1]
+    let protacGlow = 0
+    let burst = 0
+
+    drawE3(pen, e3Pos[0], e3Pos[1], view)
+
+    // 각 표적 상태 계산
+    queue.forEach(([qx, qy], qi) => {
+      const cyc = cycles.find((c) => c.idx === qi)
+      if (!cyc || time < cyc.start) {
+        drawTarget(pen, qx, qy, r, true, 1, 0)
+        return
+      }
+      const dt = time - cyc.start
+      if (dt >= 7.6) {
+        degraded++
+        // 분해 완료된 자리의 흐릿한 점선 흔적(정지 그림 가독성 향상)
+        pen.save()
+        pen.strokeStyle = rgba(GREEN, 0.45)
+        pen.lineWidth = 1.2
+        pen.setLineDash([3, 3])
+        pen.beginPath()
+        pen.arc(qx, qy, r - 2, 0, Math.PI * 2)
+        pen.stroke()
+        pen.restore()
+        txt(pen, qx, qy + 4, view.L('분해', 'Done'), 0.75, { size: 11, align: 'center', color: TEAL })
+        return
+      }
+      // 0..2.0: 표적과 PROTAC이 도킹 위치로 이동해 E3와 삼중 복합체 형성
+      // 2.0..4.2: 유비퀴틴 1->2->3 부착
+      // 4.2..6.2: 표적이 프로테아좀으로 이동, PROTAC은 자유롭게 분리
+      // 6.2..7.6: 프로테아좀 내부 분해 파편 방출
+      if (dt < 2.0) {
+        const u = phase(dt, 0, 2.0)
+        const tx = mix(qx, dockPos[0], u)
+        const ty = mix(qy, dockPos[1], u)
+        drawTarget(pen, tx, ty, r, true, 1, 0)
+        protacX = mix(qx + 26, (dockPos[0] + e3Pos[0]) / 2 - 4, u)
+        protacY = mix(qy, dockPos[1], u)
+        protacGlow = flash(dt, 1.8, 0.7)
+      } else if (dt < 4.2) {
+        const ub = Math.min(3, 1 + Math.floor((dt - 2.0) / 0.7))
+        drawTarget(pen, dockPos[0], dockPos[1], r, true, 1, ub)
+        protacX = (dockPos[0] + e3Pos[0]) / 2 - 4
+        protacY = dockPos[1]
+        protacGlow = 0.7
+      } else if (dt < 6.2) {
+        const u = phase(dt, 4.2, 6.2)
+        const tx = mix(dockPos[0], protPos[0], u)
+        const ty = mix(dockPos[1], protPos[1] - 12, u)
+        drawTarget(pen, tx, ty, r, false, 1 - u * 0.3, 3)
+        // PROTAC이 풀려나 다음 표적으로 이동 준비
+        const nextSlot = queue[Math.min(3, qi + 1)]
+        protacX = mix((dockPos[0] + e3Pos[0]) / 2 - 4, nextSlot[0] + 34, u)
+        protacY = mix(dockPos[1], nextSlot[1], u)
+        protacGlow = flash(dt, 4.3, 0.8)
+      } else {
+        const u = phase(dt, 6.2, 7.6)
+        drawTarget(pen, protPos[0], protPos[1] - 8, r * (1 - u * 0.7), false, 1 - u, 0)
+        burst = u
+        const nextSlot = queue[Math.min(3, qi + 1)]
+        protacX = nextSlot[0] + 34
+        protacY = nextSlot[1]
+        if (u > 0.85) degraded++
+      }
+    })
+
+    drawProteasome(pen, protPos[0], protPos[1], burst, view)
+    drawProtac(pen, protacX, protacY, 0, protacGlow)
+    txt(pen, protacX, protacY - 14, 'PROTAC', 1, { size: 11, weight: 600, align: 'center', color: TEAL })
+
+    // 하단 분해 카운터
+    const statY = y + h - 42
+    pen.fillStyle = rgba(GREEN, 0.13)
+    pen.beginPath()
+    pen.roundRect(x + 14, statY - 14, w - 28, 42, 8)
+    pen.fill()
+    txt(
+      pen,
+      x + w / 2,
+      statY + 2,
+      view.L(`투입 PROTAC: 1분자  |  분해된 표적: ${degraded}개`, `Input PROTAC: 1 molecule  |  Degraded: ${degraded}`),
+      1,
+      { size: 12, weight: 600, align: 'center', color: TEAL }
+    )
+    txt(pen, x + w / 2, statY + 19, view.L('단백질 자체를 제거하고 다음 표적으로 재사용', 'Eliminates target protein and recycles'), 1, { size: 11, align: 'center', color: INK })
+  }
+
+  function paint(pen, time, view) {
+    const { W, H, bar } = P
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    paintLeft(pen, time, view)
+    paintRight(pen, time, view)
+
+    panel(pen, bar, TEAL)
+    const msg = P.narrow
+      ? time < 10.4
+        ? view.L('PROTAC이 표적과 E3를 연결해 분해한다', 'PROTAC links target & E3 for clearance')
+        : time < 19.0
+          ? view.L('PROTAC은 풀려나 다음 표적에 재사용된다', 'PROTAC releases and recycles on target 2')
+          : view.L('1분자가 여러 표적을 제거하는 촉매 순환', '1 molecule catalytically clears targets')
+      : time < 10.4
+        ? view.L('PROTAC 한 분자가 표적과 E3 리가아제를 연결해 유비퀴틴 표지 후 프로테아좀으로 보낸다', 'One PROTAC bridges target and E3 ligase for ubiquitination and proteasome clearance')
+        : time < 19.0
+          ? view.L('분해가 끝난 PROTAC은 그대로 풀려나 두 번째 표적에 다시 붙는다(왼쪽 억제제는 1개만 차단)', 'The intact PROTAC releases and degrades a second target while the inhibitor blocks only one')
+          : view.L('한 분자가 여러 표적을 연쇄 제거하는 촉매 순환이 표적 단백질 분해 모달리티의 핵심이다', 'Catalytic reuse across multiple targets defines Targeted Protein Degradation')
+    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, msg, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 652] : [722, 474]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 10.4) return L('왼쪽 기존 저분자 억제제는 활성 홈 하나를 1대1로 막는다. 오른쪽 PROTAC은 표적 단백질과 E3 리가아제를 연결해 유비퀴틴 꼬리표를 달아 프로테아좀으로 보낸다.', 'Left: a small-molecule inhibitor blocks one pocket 1:1. Right: a PROTAC links target and E3 ligase, adding ubiquitin tags for proteasome destruction.')
+      if (time < 19.0) return L('첫 표적이 분해된 뒤에도 PROTAC 분자는 망가지지 않고 풀려나 두 번째 표적 단백질을 찾아 같은 분해를 되풀이한다.', 'After the first target is destroyed, the PROTAC molecule releases intact and repeats degradation on a second target.')
+      return L('약물 한 분자가 여러 표적을 연쇄 제거하는 사건 기반 촉매 순환 덕분에 기존 억제제가 공략하기 어려운 표적까지 다룰 수 있다.', 'Because one drug molecule catalytically removes multiple targets, TPD opens targets beyond occupancy-driven inhibitors.')
+    },
+    alt: ({ L }) =>
+      L(
+        '왼쪽의 1대1 점유 기반 저분자 억제제는 표적 하나만 일시 차단하는 반면, 오른쪽의 PROTAC 한 분자는 표적 단백질과 E3 리가아제를 연결해 유비퀴틴 표지와 프로테아좀 분해를 거쳐 세 개의 표적을 연쇄 제거하고 재사용되는 과정',
+        'Comparison of 1:1 occupancy inhibition blocking one active pocket versus a single PROTAC catalytically degrading three target proteins via E3 ligase, ubiquitination, and the proteasome.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

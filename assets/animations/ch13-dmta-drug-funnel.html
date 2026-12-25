@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DMTA 디지털과 wet lab 폐루프 및 신약 후보 선별 깔때기</title>
+</head>
+<body>
+<noscript><img src="ch13-dmta-drug-funnel.png" alt="AI 분자 생성, 도킹과 ADMET 선별, 바이오파운드리 wet lab 결합 실측, 실측 재학습 루프와 임상 깔때기" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 13장. DMTA 디지털-wet lab 폐루프와 신약 후보 선별 깔때기.
+ *
+ * 1) 왼쪽 AI 설계 엔진이 육각 고리 후보 분자들을 생성한다.
+ * 2) 도킹 포켓과 ADMET 체를 거치며 결합이 약하거나 독성이 높은 후보가 걸러진다.
+ * 3) 남은 후보가 바이오파운드리 96-well wet lab 플레이트에 분주되어 실제 결합 강도를 측정한다.
+ * 4) 실측 결과가 곡선 경로를 타고 AI 가중치를 재학습(DMTA 2회전)해 적중률을 높인다.
+ * 5) 검증된 소수 후보가 임상 1, 2, 3상 깔때기로 들어가며 최종 1종만 통과하는 시간과 탈락을 보여 준다.
+ */
+(() => {
+  const { clamp, mix, phase, flash, seeded } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  const END = 30
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 650 : 474
+    const rng = seeded(13)
+
+    // 24개 웰(6x4)의 1회전/2회전 결합 실측 결과 (결정론적 모의 데이터)
+    const wells = []
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 6; c++) {
+        const idx = r * 6 + c
+        const hit1 = idx === 2 || idx === 9 || idx === 16 || idx === 21
+        const hit2 = hit1 || idx === 1 || idx === 5 || idx === 7 || idx === 11 || idx === 14 || idx === 18 || idx === 20 || idx === 22
+        wells.push({ r, c, hit1, hit2, jitter: rng() * 0.4 })
+      }
+    }
+
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font, wells,
+        aiBox: [16, 16, 196, 174],
+        sieveBox: [228, 16, 208, 174],
+        plateBox: [228, 224, 208, 174],
+        loopCard: [16, 224, 196, 174],
+        funnelBox: [452, 16, 254, 382],
+        bar: [16, 412, 690, 48],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font, wells,
+        aiBox: [12, 10, 158, 148],
+        sieveBox: [180, 10, 158, 148],
+        loopCard: [12, 170, 158, 148],
+        plateBox: [180, 170, 158, 148],
+        funnelBox: [12, 332, 326, 252],
+        bar: [12, 594, 326, 44],
+      }
+    }
+  }
+
+  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function card(pen, [x, y, w, h], tint, alpha = 1) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.16)'
+    pen.shadowBlur = 9
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = `rgba(255,255,255,${0.94 * alpha})`
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 10)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = rgba(tint, 0.42 * alpha)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 10)
+    pen.stroke()
+    pen.fillStyle = rgba(tint, 0.85 * alpha)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
+    pen.fill()
+  }
+
+  /** 육각 고리 화학 분자 기호 */
+  function drawMol(pen, cx, cy, r, col, alpha = 1) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.strokeStyle = rgba(col, 0.95)
+    pen.fillStyle = rgba(col, 0.22)
+    pen.lineWidth = 1.6
+    pen.beginPath()
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3 - Math.PI / 6
+      const px = cx + r * Math.cos(a)
+      const py = cy + r * Math.sin(a)
+      if (i === 0) pen.moveTo(px, py)
+      else pen.lineTo(px, py)
+    }
+    pen.closePath()
+    pen.fill()
+    pen.stroke()
+    // 곁가지 결합선
+    pen.beginPath()
+    pen.moveTo(cx + r * 0.87, cy - r * 0.5)
+    pen.lineTo(cx + r * 1.45, cy - r * 0.85)
+    pen.moveTo(cx - r * 0.87, cy + r * 0.5)
+    pen.lineTo(cx - r * 1.4, cy + r * 0.8)
+    pen.stroke()
+    pen.fillStyle = rgba(col, 0.95)
+    pen.beginPath()
+    pen.arc(cx + r * 1.45, cy - r * 0.85, 2.2, 0, Math.PI * 2)
+    pen.fill()
+    pen.restore()
+  }
+
+  /** AI 신경망 설계 엔진 */
+  function drawAIBox(pen, box, time, round2, glow, view) {
+    const [x, y, w, h] = box
+    card(pen, box, BLUE, 1)
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.28 * glow)
+      pen.beginPath()
+      pen.roundRect(x + 6, y + 6, w - 12, h - 12, 8)
+      pen.fill()
+    }
+    txt(pen, x + 14, y + 23, view.L('1. AI 분자 설계 (D)', '1. AI Design (D)'), 1, { size: 12, weight: 600, color: BLUE })
+
+    // 신경망 층 3개 (제목 아래 충분한 여백 확보)
+    const lx = [x + w * 0.2, x + w * 0.44, x + w * 0.68]
+    const lyCount = [3, 4, 3]
+    const stepY = P.narrow ? 16 : 20
+    const baseY = P.narrow ? y + 72 : y + 84
+    const nodes = lx.map((nx, li) => {
+      const n = lyCount[li]
+      const arr = []
+      for (let i = 0; i < n; i++) {
+        arr.push([nx, baseY + (i - (n - 1) / 2) * stepY])
+      }
+      return arr
+    })
+    for (let li = 0; li < 2; li++) {
+      for (const a of nodes[li]) {
+        for (const b of nodes[li + 1]) {
+          const boost = round2 ? 0.55 : 0.22
+          pen.strokeStyle = rgba(round2 ? TEAL : BLUE, boost)
+          pen.lineWidth = round2 ? 1.5 : 0.9
+          pen.beginPath()
+          pen.moveTo(a[0], a[1])
+          pen.lineTo(b[0], b[1])
+          pen.stroke()
+        }
+      }
+    }
+    for (const layer of nodes) {
+      for (const [nx, ny] of layer) {
+        pen.fillStyle = rgba(round2 ? GREEN : BLUE, 0.85)
+        pen.beginPath()
+        pen.arc(nx, ny, 4.5, 0, Math.PI * 2)
+        pen.fill()
+      }
+    }
+    // 생성된 후보 분자들
+    const gen1 = phase(time, 0.8, 3.8)
+    const gen2 = phase(time, 14.2, 16.8)
+    const molCol = round2 ? GREEN : BLUE
+    const vis = Math.max(gen1, gen2)
+    drawMol(pen, x + w * 0.84, y + 56, 7.5, molCol, vis)
+    drawMol(pen, x + w * 0.84, y + 86, 7.5, molCol, vis)
+    txt(
+      pen,
+      x + w / 2,
+      y + h - 16,
+      round2
+        ? view.L('재학습 2회전: 고친화 후보 생성', 'Round 2: Higher-affinity hits')
+        : view.L('1회전: 수만 분자 후보 생성', 'Round 1: Generate candidates'),
+      1,
+      { size: 11, align: 'center', color: round2 ? TEAL : INK }
+    )
+  }
+
+  /** 도킹 포켓과 ADMET 체 */
+  function drawSieveBox(pen, box, time, round2, view) {
+    const [x, y, w, h] = box
+    card(pen, box, TEAL, 1)
+    txt(pen, x + 14, y + 23, view.L('2. 도킹과 ADMET 선별', '2. Docking & ADMET'), 1, { size: 12, weight: 600, color: TEAL })
+
+    // 표적 단백질 결합 포켓 모양
+    const px = x + w * 0.3
+    const py = y + h * 0.52
+    pen.fillStyle = rgba(TEAL, 0.18)
+    pen.strokeStyle = rgba(TEAL, 0.85)
+    pen.lineWidth = 1.6
+    pen.beginPath()
+    pen.arc(px, py, 24, 0.45, Math.PI * 2 - 0.45)
+    pen.lineTo(px + 6, py)
+    pen.closePath()
+    pen.fill()
+    pen.stroke()
+    txt(pen, px, py + 37, view.L('결합 포켓', 'Pocket'), 1, { size: 11, align: 'center', color: TEAL })
+
+    // ADMET 5줄 체 막대
+    const sx = x + w * 0.72
+    const letters = ['A', 'D', 'M', 'E', 'T']
+    const rowStep = P.narrow ? 15.5 : 19
+    const rowTop = P.narrow ? y + 40 : y + 46
+    for (let i = 0; i < 5; i++) {
+      const sy = rowTop + i * rowStep
+      pen.fillStyle = rgba(i === 4 ? CORAL : BLUE, 0.18)
+      pen.beginPath()
+      pen.roundRect(sx - 20, sy - 6.5, 40, 13, 4)
+      pen.fill()
+      txt(pen, sx, sy + 4, letters[i], 1, { size: 11, weight: 600, align: 'center', color: i === 4 ? CORAL : BLUE })
+    }
+
+    // 통과/탈락 분자 애니메이션
+    const p1 = phase(time, 3.2, 6.8)
+    const p2 = phase(time, 16.0, 19.0)
+    const tCur = p2 > 0 ? p2 : p1
+    if (tCur > 0) {
+      // 합격 분자 (녹색) 포켓 결합
+      const mx = mix(x + 12, px + 8, Math.min(1, tCur * 1.4))
+      drawMol(pen, mx, py, 6.5, GREEN, 1)
+      // 독성 탈락 분자 (코랄) T 관문에서 튕겨 내려감
+      if (!round2 || tCur < 0.7) {
+        const drop = clamp((tCur - 0.35) / 0.65)
+        drawMol(pen, sx + 12 + drop * 10, y + 118 + drop * 24, 6, CORAL, 1 - drop * 0.5)
+      }
+    }
+    txt(pen, x + w / 2, y + h - 14, view.L('독성 및 비결합 후보 제거', 'Drop toxic & weak binders'), 1, { size: 11, align: 'center', color: INK })
+  }
+
+  /** 바이오파운드리 wet lab 96-well 실측 플레이트 */
+  function drawPlateBox(pen, box, time, round2, view) {
+    const [x, y, w, h] = box
+    card(pen, box, GREEN, 1)
+    txt(pen, x + 14, y + 23, view.L('3. wet lab 결합 실측 (T)', '3. Wet-lab assay (T)'), 1, { size: 12, weight: 600, color: GREEN })
+
+    const active1 = phase(time, 6.8, 10.2)
+    const active2 = phase(time, 19.0, 22.0)
+    const isMeasuring = (time >= 6.6 && time < 10.5) || (time >= 18.8 && time < 22.3)
+
+    // 6x4 배양 플레이트 프레임
+    const pw = w - 28
+    const ph = h - 72
+    const px = x + 14
+    const py = y + 36
+    pen.fillStyle = '#f8fbfb'
+    pen.strokeStyle = rgba(INK, 0.35)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(px, py, pw, ph, 6)
+    pen.fill()
+    pen.stroke()
+
+    const cw = pw / 6
+    const ch = ph / 4
+    let hits = 0
+    for (const well of P.wells) {
+      const wx = px + (well.c + 0.5) * cw
+      const wy = py + (well.r + 0.5) * ch
+      const prog = round2 ? active2 : active1
+      const thresh = (well.r * 6 + well.c) / 24
+      const done = prog > thresh
+      const isHit = round2 ? well.hit2 : well.hit1
+      if (done && isHit) hits++
+      let fill = rgba(INK, 0.08)
+      if (done) fill = isHit ? rgba(GREEN, 0.82) : rgba(CORAL, 0.35)
+      else if (isMeasuring && Math.abs(prog - thresh) < 0.1) fill = rgba(MARK, 0.9)
+      pen.fillStyle = fill
+      pen.strokeStyle = rgba(INK, 0.35)
+      pen.lineWidth = 0.8
+      pen.beginPath()
+      pen.arc(wx, wy, Math.min(cw, ch) * 0.32, 0, Math.PI * 2)
+      pen.fill()
+      pen.stroke()
+    }
+
+    const hitText = round2
+      ? view.L(`2회전 실측 적중: ${hits}/24 웰`, `Round 2 hits: ${hits}/24 wells`)
+      : view.L(`1회전 실측 적중: ${hits}/24 웰`, `Round 1 hits: ${hits}/24 wells`)
+    txt(pen, x + w / 2, y + h - 14, hitText, 1, { size: 11, weight: 600, align: 'center', color: hits >= 8 ? GREEN : TEAL })
+  }
+
+  /** DMTA 재학습 기록 및 정확도 상승 카드 */
+  function drawLoopCard(pen, box, time, view) {
+    const [x, y, w, h] = box
+    card(pen, box, DEEP, 1)
+    const fb1 = phase(time, 10.6, 14.0)
+    const fb2 = phase(time, 22.0, 24.4)
+    if (fb1 > 0 && fb1 < 1) {
+      pen.fillStyle = rgba(MARK, 0.25)
+      pen.beginPath()
+      pen.roundRect(x + 6, y + 6, w - 12, h - 12, 8)
+      pen.fill()
+    }
+    txt(pen, x + 14, y + 23, view.L('4. 실측 재학습 (A)', '4. Retrain on data (A)'), 1, { size: 12, weight: 600, color: DEEP })
+
+    // 1회전 vs 2회전 모의 적중률 막대
+    const bx = x + 16
+    const bw = w - 32
+    const bar1 = fb1 * 0.26
+    const bar2 = fb2 * 0.68
+
+    txt(pen, bx, y + 52, view.L('1회전 실측 적중률', 'Round 1 hit rate'), 1, { size: 11 })
+    pen.fillStyle = rgba(INK, 0.1)
+    pen.beginPath()
+    pen.roundRect(bx, y + 58, bw, 14, 4)
+    pen.fill()
+    pen.fillStyle = rgba(BLUE, 0.82)
+    pen.beginPath()
+    pen.roundRect(bx, y + 58, bw * bar1, 14, 4)
+    pen.fill()
+
+    txt(pen, bx, y + 92, view.L('2회전 재학습 후', 'After Round 2 loop'), 1, { size: 11 })
+    pen.fillStyle = rgba(INK, 0.1)
+    pen.beginPath()
+    pen.roundRect(bx, y + 98, bw, 14, 4)
+    pen.fill()
+    pen.fillStyle = rgba(GREEN, 0.88)
+    pen.beginPath()
+    pen.roundRect(bx, y + 98, bw * bar2, 14, 4)
+    pen.fill()
+
+    txt(pen, x + w / 2, y + h - 14, view.L('모의 데이터: 폐루프 반복 효과', 'Simulated loop improvement'), 1, { size: 11, align: 'center', color: INK })
+  }
+
+  /** 임상 1상 -> 2상 -> 3상 -> 허가 깔때기 */
+  function drawFunnelBox(pen, box, time, view) {
+    const [x, y, w, h] = box
+    card(pen, box, PURPLE, 1)
+    txt(pen, x + 14, y + 23, view.L('5. 인체 임상 깔때기 (수년)', '5. Clinical funnel (years)'), 1, { size: 12, weight: 600, color: PURPLE })
+
+    const pClin = phase(time, 23.0, 29.0)
+    const cx = x + w / 2
+    const stages = [
+      { label: view.L('IND와 임상 1상 (안전성)', 'IND & Phase 1 (Safety)'), topW: w - 34, botW: w - 62, col: BLUE, t: 0.0 },
+      { label: view.L('임상 2상 (실제 환자 약효)', 'Phase 2 (Patient efficacy)'), topW: w - 66, botW: w - 108, col: CORAL, t: 0.32 },
+      { label: view.L('임상 3상 (대규모 검증)', 'Phase 3 (Large trial)'), topW: w - 112, botW: w - 150, col: PURPLE, t: 0.64 },
+    ]
+    const topY = y + 40
+    const segH = (h - 118) / 3
+    stages.forEach((st, i) => {
+      const sy = topY + i * (segH + 8)
+      const lit = clamp((pClin - st.t) / 0.28)
+      pen.fillStyle = rgba(st.col, 0.14 + 0.22 * lit)
+      pen.strokeStyle = rgba(st.col, 0.65)
+      pen.lineWidth = 1.2
+      pen.beginPath()
+      pen.moveTo(cx - st.topW / 2, sy)
+      pen.lineTo(cx + st.topW / 2, sy)
+      pen.lineTo(cx + st.botW / 2, sy + segH)
+      pen.lineTo(cx - st.botW / 2, sy + segH)
+      pen.closePath()
+      pen.fill()
+      pen.stroke()
+      txt(pen, cx, sy + segH * 0.56, st.label, 1, { size: 11, weight: 600, align: 'center', color: INK })
+    })
+
+    // 후보 분자가 깔때기를 내려가며 탈락하고 1종만 통과
+    if (pClin > 0) {
+      const my = mix(topY + 8, y + h - 42, pClin)
+      drawMol(pen, cx, my, 6.5, GREEN, 1)
+      if (pClin > 0.25) drawMol(pen, cx - 44, topY + segH * 0.6, 5.5, CORAL, 0.55)
+      if (pClin > 0.55) drawMol(pen, cx + 36, topY + segH * 1.7, 5.5, CORAL, 0.55)
+    }
+
+    // 최종 허가 알약
+    const appr = phase(time, 27.6, 29.2)
+    const ay = y + h - 32
+    pen.fillStyle = rgba(GREEN, 0.14 + 0.3 * appr)
+    pen.strokeStyle = rgba(GREEN, 0.75)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(cx - 72, ay - 14, 144, 28, 14)
+    pen.fill()
+    pen.stroke()
+    txt(pen, cx, ay + 4, view.L('NDA / BLA 시판 허가', 'NDA / BLA approval'), 0.4 + 0.6 * appr, { size: 11, weight: 600, align: 'center', color: TEAL })
+  }
+
+  /** 순환 화살표와 이동 펄스 */
+  function arrow(pen, a, b, col, pulse = 0) {
+    pen.strokeStyle = rgba(col, 0.65)
+    pen.lineWidth = 2
+    pen.beginPath()
+    pen.moveTo(a[0], a[1])
+    pen.lineTo(b[0], b[1])
+    pen.stroke()
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0])
+    pen.fillStyle = rgba(col, 0.85)
+    pen.beginPath()
+    pen.moveTo(b[0], b[1])
+    pen.lineTo(b[0] - 8 * Math.cos(ang - 0.45), b[1] - 8 * Math.sin(ang - 0.45))
+    pen.lineTo(b[0] - 8 * Math.cos(ang + 0.45), b[1] - 8 * Math.sin(ang + 0.45))
+    pen.closePath()
+    pen.fill()
+    if (pulse > 0 && pulse < 1) {
+      const px = mix(a[0], b[0], pulse)
+      const py = mix(a[1], b[1], pulse)
+      pen.fillStyle = rgba(MARK, 0.95)
+      pen.beginPath()
+      pen.arc(px, py, 5, 0, Math.PI * 2)
+      pen.fill()
+    }
+  }
+
+  function paint(pen, time, view) {
+    const { W, H, aiBox, sieveBox, plateBox, loopCard, funnelBox, bar, narrow } = P
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    const round2 = time >= 14.0
+    const aiGlow = flash(time, 14.0, 1.4)
+
+    drawAIBox(pen, aiBox, time, round2, aiGlow, view)
+    drawSieveBox(pen, sieveBox, time, round2, view)
+    drawPlateBox(pen, plateBox, time, round2, view)
+    drawLoopCard(pen, loopCard, time, view)
+    drawFunnelBox(pen, funnelBox, time, view)
+
+    // DMTA 순환 연결 화살표
+    const pD2S = round2 ? phase(time, 15.2, 16.4) : phase(time, 2.8, 4.0)
+    const pS2P = round2 ? phase(time, 18.2, 19.3) : phase(time, 6.0, 7.1)
+    const pP2L = round2 ? phase(time, 21.6, 22.8) : phase(time, 10.0, 11.2)
+    const pL2D = phase(time, 12.6, 14.0)
+    const pP2F = phase(time, 22.8, 24.4)
+
+    arrow(pen, [aiBox[0] + aiBox[2] + 2, aiBox[1] + aiBox[3] * 0.5], [sieveBox[0] - 2, sieveBox[1] + sieveBox[3] * 0.5], BLUE, pD2S)
+    arrow(pen, [sieveBox[0] + sieveBox[2] * 0.5, sieveBox[1] + sieveBox[3] + 2], [plateBox[0] + plateBox[2] * 0.5, plateBox[1] - 2], TEAL, pS2P)
+    arrow(pen, [plateBox[0] - 2, plateBox[1] + plateBox[3] * 0.5], [loopCard[0] + loopCard[2] + 2, loopCard[1] + loopCard[3] * 0.5], DEEP, pP2L)
+    arrow(pen, [loopCard[0] + loopCard[2] * 0.5, loopCard[1] - 2], [aiBox[0] + aiBox[2] * 0.5, aiBox[1] + aiBox[3] + 2], DEEP, pL2D)
+
+    if (!narrow) {
+      arrow(pen, [plateBox[0] + plateBox[2] + 2, plateBox[1] + 44], [funnelBox[0] - 2, funnelBox[1] + 90], PURPLE, pP2F)
+    } else {
+      arrow(pen, [plateBox[0] + plateBox[2] * 0.5, plateBox[1] + plateBox[3] + 2], [funnelBox[0] + funnelBox[2] * 0.65, funnelBox[1] - 2], PURPLE, pP2F)
+    }
+
+    // 하단 상태 요약 바
+    card(pen, bar, TEAL, 1)
+    const summary = narrow
+      ? time < 14
+        ? view.L('AI 설계와 ADMET 선별 후 wet lab 실측', 'AI design, ADMET filter & wet-lab assay')
+        : time < 23
+          ? view.L('실측 재학습 2회전: 적중 웰 크게 증가', 'Round 2 retraining boosts active wells')
+          : view.L('설계는 폐루프로 가속, 임상은 수년 검증', 'Loops speed design; trials take years')
+      : time < 14
+        ? view.L('디지털 설계와 ADMET 선별을 거쳐 wet lab 1회전 실측을 진행한다', 'Digital design and ADMET filter feed Round 1 wet-lab assays')
+        : time < 23
+          ? view.L('실측 데이터로 AI를 재학습한 2회전 DMTA 폐루프에서 적중 웰이 크게 늘어난다', 'Round 2 retraining on wet-lab data markedly boosts assay hit count')
+          : view.L('초기 설계는 폐루프로 빨라지나 인체 임상 1~3상은 수년의 검증 깔때기를 거친다', 'Closed loops speed design, while human Phase 1-3 trials still require years')
+    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, summary, 1, { size: narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 650] : [722, 474]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 6.8) return L('AI 설계 엔진이 수만 개 후보 분자를 만들고 도킹 포켓과 ADMET 체가 약한 결합과 독성 후보를 미리 걸러 낸다.', 'An AI design engine generates candidate molecules while docking and ADMET filters remove weak or toxic compounds.')
+      if (time < 14.0) return L('선별된 후보는 바이오파운드리 wet lab 플레이트에 분주되어 실제 결합 강도를 측정하며 실측 결과가 재학습으로 돌아간다.', 'Selected molecules enter a biofoundry wet-lab plate for real binding assays, feeding measured data back for retraining.')
+      if (time < 22.8) return L('실측 데이터로 가중치를 갱신한 2회전 DMTA 폐루프에서는 적중 웰 비율이 크게 높아진다(모의 데이터).', 'In Round 2 of the closed DMTA loop after retraining on lab data, the fraction of active wells rises sharply (simulated data).')
+      return L('폐루프가 초기 후보 발굴을 수개월로 줄여도 최종 의약품이 되려면 수년 단위의 임상 1, 2, 3상 깔때기를 통과해야 한다.', 'Even when closed loops compress discovery to months, a drug must still pass a multi-year Phase 1-3 clinical funnel.')
+    },
+    alt: ({ L }) =>
+      L(
+        'AI 분자 설계, 도킹과 ADMET 선별, 바이오파운드리 wet lab 결합 실측, 실측 기반 재학습의 DMTA 폐루프 2회전을 거쳐 검증된 소수 후보가 임상 1, 2, 3상과 시판 허가 깔때기를 통과하는 과정',
+        'Two rounds of a closed DMTA loop linking AI molecular design, docking and ADMET filtering, biofoundry wet-lab plate measurement, and retraining, followed by the Phase 1-3 clinical trial funnel.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

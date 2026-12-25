@@ -27,6 +27,13 @@
 * [11장. 강화학습, RLVR, 추론 모델의 한계](part4/chapter11.md)
 * [12장. 생명과학 학생을 위한 AI 사용 원칙](part4/chapter12.md)
 
+## Part 5. 신약 연구개발과 AI 바이오 산업의 현장
+
+* [13장. 신약 개발의 전주기와 AI가 바꾸는 단계](part5/chapter13.md)
+* [14장. 표적 구조, 가상세포, 그리고 신약 모달리티 I](part5/chapter14.md)
+* [15장. 항체, RNA, 유전자 교정: 센트럴 도그마별 신약 모달리티 II](part5/chapter15.md)
+* [16장. 임상시험, 제조 품질, 규제, 그리고 AI 바이오 산업 생태계](part5/chapter16.md)
+
 ## 부록
 
 * [용어집](glossary.md)
