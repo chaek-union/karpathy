@@ -1,0 +1,740 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>일회성 검색 RAG와 축적형 LLM-Wiki의 시간 변화</title>
+</head>
+<body>
+<noscript><img src="ch09-rag-vs-llm-wiki.png" alt="질문이 끝날 때마다 초기화되는 일회성 RAG와 AI 에이전트가 위키 페이지와 링크에 지식을 축적하는 LLM-Wiki 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 9장. 일회성 검색 RAG와 축적형 지식 체계 LLM-Wiki.
+ *
+ * 왼쪽 일회성 RAG는 질문 1에 맞춰 원본 조각 2개를 임시 검색해 답을 만들고 대화 종료와 함께
+ * 흐려져 사라진 뒤, 질문 2에서 원본 조각을 처음부터 다시 검색한다.
+ * 오른쪽 축적형 LLM-Wiki는 잠긴 읽기 전용 원본 폴더에서 AI 에이전트(robot)가 자료를 읽어
+ * TP53과 변이 위키 페이지를 쓰고 [[링크]]로 연결하며 질문 1의 답과 생각 수정 근거를 페이지에
+ * 누적한 뒤 질문 2가 들어오면 링크를 따라 바로 답을 이어 붙인다.
+ */
+(() => {
+  const { clamp, mix, phase } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const MONO = "Menlo, Consolas, 'PyeojinGothic', ui-monospace, monospace"
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  // 시각(초)
+  const RAG_Q1 = 1.0
+  const RAG_PULL1 = [2.4, 5.2]
+  const RAG_ANS1 = [5.2, 8.4]
+  const RAG_FADE = [9.0, 12.2]
+
+  const WIKI_READ = [3.0, 6.6]
+  const WIKI_WRITE = [6.8, 10.6]
+  const WIKI_LINK = [10.8, 12.8]
+  const WIKI_Q1 = 13.0
+  const WIKI_SAVE1 = 15.2
+
+  const Q2_TIME = 18.8
+  const RAG_PULL2 = [20.0, 23.4]
+  const RAG_ANS2 = [23.4, 26.6]
+  const WIKI_Q2_HOP = [20.2, 23.4]
+  const WIKI_Q2_APPEND = 23.8
+  const END = 32
+
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 660 : 478
+
+    if (narrow) {
+      P = {
+        W, H, narrow,
+        rag: { x: 12, y: 12, w: 326, h: 228 },
+        wiki: { x: 12, y: 254, w: 326, h: 394 },
+        folder: { x: 22, y: 290, w: 146, h: 66 },
+        qDock: { x: 178, y: 290, w: 148, h: 66 },
+        agent: [175, 404],
+        p1: { x: 22, y: 452, w: 142, h: 160 },
+        p2: { x: 186, y: 452, w: 142, h: 160 },
+        font: view.font,
+      }
+    } else {
+      P = {
+        W, H, narrow,
+        rag: { x: 14, y: 14, w: 274, h: 452 },
+        wiki: { x: 300, y: 14, w: 408, h: 452 },
+        folder: { x: 318, y: 48, w: 178, h: 78 },
+        qDock: { x: 512, y: 48, w: 178, h: 78 },
+        agent: [504, 176],
+        p1: { x: 316, y: 234, w: 170, h: 184 },
+        p2: { x: 522, y: 234, w: 170, h: 184 },
+        font: view.font,
+      }
+    }
+  }
+
+  function paper(pen, x, y, w, h, r = 5, blur = 10) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.2)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.18)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function txt(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${size}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  const lit = (time, from, to) => phase(time, from, from + 0.3) * (1 - phase(time, to, to + 0.45))
+
+  function way(a, b, bend, t) {
+    const c = [(a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend]
+    return [0, 1].map((i) => (1 - t) ** 2 * a[i] + 2 * t * (1 - t) * c[i] + t * t * b[i])
+  }
+
+  function spark(pen, a, b, bend, t, color = DEEP) {
+    if (t <= 0 || t >= 1) return
+    const e = phase(t, 0, 1)
+    for (let i = 0; i < 6; i++) {
+      const at = e - 0.045 * i
+      if (at < 0) break
+      const [x, y] = way(a, b, bend, at)
+      pen.fillStyle = rgba(color, 0.92 - 0.15 * i)
+      pen.beginPath()
+      pen.arc(x, y, 4.0 - 0.45 * i, 0, Math.PI * 2)
+      pen.fill()
+    }
+  }
+
+  function miniDoc(pen, cx, cy, w, h, hue, glow, alpha = 1) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(cx, cy)
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.78 * glow)
+      pen.beginPath()
+      pen.roundRect(-w / 2 - 4, -h / 2 - 4, w + 8, h + 8, 5)
+      pen.fill()
+    }
+    paper(pen, -w / 2, -h / 2, w, h, 2.5, 7)
+    pen.fillStyle = rgba(hue, 0.85)
+    pen.fillRect(-w / 2 + 4, -h / 2 + 5, w - 12, 3)
+    pen.fillStyle = rgba(INK, 0.3)
+    const lines = h >= 34 ? 4 : 3
+    const step = (h - 16) / lines
+    for (let i = 0; i < lines; i++) {
+      pen.fillRect(-w / 2 + 4, -h / 2 + 11 + i * step, (w - 9) * (i === lines - 1 ? 0.65 : 1), 1.8)
+    }
+    pen.restore()
+  }
+
+  function padlock(pen, cx, cy, s = 1) {
+    pen.save()
+    pen.translate(cx, cy)
+    pen.scale(s, s)
+    pen.strokeStyle = rgba(TEAL, 0.95)
+    pen.lineWidth = 2
+    pen.beginPath()
+    pen.arc(0, -4, 4.5, Math.PI, 0)
+    pen.stroke()
+    pen.fillStyle = rgba(TEAL, 0.95)
+    pen.beginPath()
+    pen.roundRect(-6.5, -3.5, 13, 10.5, 2)
+    pen.fill()
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.arc(0, 1.5, 1.6, 0, Math.PI * 2)
+    pen.fill()
+    pen.restore()
+  }
+
+  /** karpathy-wiki.html의 robot() 모양을 그대로 사용 */
+  function robot(pen, time, busy, view) {
+    const [x, y] = P.agent
+    const sc = P.narrow ? 0.76 : 0.84
+    const come = phase(time, 0.8, 1.6)
+    if (come <= 0) return
+    pen.save()
+    pen.globalAlpha = come
+    pen.translate(x, y + 1.4 * Math.sin(1.7 * time))
+    pen.scale(sc * (0.75 + 0.25 * come), sc * (0.75 + 0.25 * come))
+    if (busy > 0) {
+      pen.fillStyle = rgba(MARK, 0.48 * busy)
+      pen.beginPath()
+      pen.arc(0, 0, 38 + 2 * Math.sin(5 * time), 0, Math.PI * 2)
+      pen.fill()
+    }
+    pen.strokeStyle = rgba(TEAL, 1)
+    pen.lineWidth = 2
+    pen.beginPath()
+    pen.moveTo(0, -20)
+    pen.lineTo(0, -27)
+    pen.stroke()
+    pen.fillStyle = rgba(TEAL, 1)
+    pen.beginPath()
+    pen.arc(0, -29, 3, 0, Math.PI * 2)
+    pen.fill()
+    pen.beginPath()
+    pen.roundRect(-25, -20, 50, 38, 10)
+    pen.fill()
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(-19, -13, 38, 22, 7)
+    pen.fill()
+    const blink = Math.sin(time * 1.9) > 0.985 ? 0.15 : 1
+    pen.fillStyle = rgba(INK, 1)
+    for (const ex of [-8, 8]) {
+      pen.beginPath()
+      pen.ellipse(ex, -2, 2.7, 3.6 * blink, 0, 0, Math.PI * 2)
+      pen.fill()
+    }
+    pen.restore()
+    txt(pen, x, y + (P.narrow ? 28 : 31), view.L('AI 에이전트', 'AI agent'), 0.92 * come, {
+      size: 11.5,
+      weight: 600,
+      align: 'center',
+      color: TEAL,
+    })
+  }
+
+  function pill(pen, x, y, str, hue, alpha, { size = 11.5, align = 'left' } = {}) {
+    if (alpha <= 0) return 0
+    pen.save()
+    pen.globalAlpha = alpha
+    pen.font = `600 ${size}px ${P.font}`
+    const tw = pen.measureText(str).width
+    const w = tw + 16
+    const h = 22
+    const bx = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x
+    pen.fillStyle = rgba(hue, 0.14)
+    pen.beginPath()
+    pen.roundRect(bx, y, w, h, 11)
+    pen.fill()
+    pen.strokeStyle = rgba(hue, 0.8)
+    pen.lineWidth = 1.1
+    pen.stroke()
+    pen.textAlign = 'left'
+    pen.fillStyle = rgba(hue, 1)
+    pen.fillText(str, bx + 8, y + 15)
+    pen.restore()
+    return w
+  }
+
+  /* ---- 왼쪽: 일회성 RAG ---- */
+
+  function drawRag(pen, time, view) {
+    const { rag, narrow } = P
+    const { L } = view
+    const { x, y, w, h } = rag
+
+    // 영역 프레임
+    pen.fillStyle = 'rgba(255,255,255,0.52)'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 12)
+    pen.fill()
+    pen.strokeStyle = rgba(INK, 0.2)
+    pen.lineWidth = 1.1
+    pen.stroke()
+    txt(pen, x + w / 2, y + 22, L('일회성 RAG', 'One-off RAG'), 1, { size: 13.5, weight: 600, align: 'center', color: INK })
+
+    // 원본 조각 저장소
+    const chunks = narrow
+      ? [
+          { cx: x + 38, cy: y + 78, hue: CORAL },
+          { cx: x + 76, cy: y + 78, hue: BLUE },
+          { cx: x + 38, cy: y + 132, hue: GREEN },
+          { cx: x + 76, cy: y + 132, hue: PURPLE },
+        ]
+      : [
+          { cx: x + 52, cy: y + 84, hue: CORAL },
+          { cx: x + 106, cy: y + 84, hue: BLUE },
+          { cx: x + 162, cy: y + 84, hue: GREEN },
+          { cx: x + 218, cy: y + 84, hue: PURPLE },
+        ]
+
+    txt(
+      pen,
+      narrow ? x + 57 : x + w / 2,
+      narrow ? y + 48 : y + 48,
+      L('원본 조각', 'Raw chunks'),
+      0.85,
+      { size: 11.5, weight: 600, align: 'center', color: INK }
+    )
+
+    const p1Glow = lit(time, RAG_PULL1[0], RAG_PULL1[1])
+    const p2Glow = lit(time, RAG_PULL2[0], RAG_PULL2[1])
+    chunks.forEach((c, i) => {
+      const g = (i < 2 ? p1Glow : 0) + ((i === 1 || i === 2) ? p2Glow : 0)
+      miniDoc(pen, c.cx, c.cy, narrow ? 28 : 34, narrow ? 36 : 42, c.hue, clamp(g), 0.95)
+    })
+
+    // 질문 1 + 임시 답변 1 (대화 종료 후 흐려져 소멸)
+    const q1Come = phase(time, RAG_Q1, RAG_Q1 + 0.6)
+    const fade1 = phase(time, RAG_FADE[0], RAG_FADE[1])
+    const box1 = narrow
+      ? { x: x + 114, y: y + 36, w: 200, h: 86 }
+      : { x: x + 18, y: y + 138, w: w - 36, h: 132 }
+
+    // 조각 2개가 임시 박스 1로 날아오는 움직임
+    for (let i = 0; i < 2; i++) {
+      const go = clamp((time - RAG_PULL1[0] - 0.35 * i) / 1.1)
+      if (go > 0 && go < 1) {
+        const e = phase(go, 0, 1)
+        const sx = chunks[i].cx
+        const sy = chunks[i].cy
+        const tx = box1.x + 36 + i * 36
+        const ty = box1.y + 42
+        miniDoc(pen, mix(sx, tx, e), mix(sy, ty, e), 22, 28, chunks[i].hue, 0.9, 1 - phase(go, 0.8, 1))
+      }
+    }
+
+    if (q1Come > 0) {
+      const liveA = mix(1, 0.28, fade1)
+      pen.save()
+      pen.globalAlpha = q1Come * liveA
+      if (fade1 > 0.5) {
+        pen.fillStyle = 'rgba(255,255,255,0.45)'
+        pen.beginPath()
+        pen.roundRect(box1.x, box1.y, box1.w, box1.h, 6)
+        pen.fill()
+        pen.setLineDash([4, 4])
+        pen.strokeStyle = rgba(INK, 0.45)
+        pen.lineWidth = 1.1
+        pen.stroke()
+        pen.setLineDash([])
+      } else {
+        paper(pen, box1.x, box1.y, box1.w, box1.h, 6, 8)
+      }
+      pill(pen, box1.x + 8, box1.y + 8, L('질문 1: TP53 기능', 'Q1: TP53 role'), BLUE, 1, { size: 11 })
+      const a1 = phase(time, RAG_ANS1[0], RAG_ANS1[1])
+      if (a1 > 0) {
+        txt(pen, box1.x + 12, box1.y + (narrow ? 44 : 52), L('임시 조각 2개로 답변 생성', '2 chunks pulled for reply'), a1, {
+          size: 11.5,
+          weight: 600,
+          color: INK,
+        })
+        pen.fillStyle = rgba(INK, 0.26 * a1)
+        const linesN = narrow ? 1 : 3
+        for (let k = 0; k < linesN; k++) {
+          pen.fillRect(box1.x + 12, box1.y + (narrow ? 52 : 64) + k * 10, (box1.w - 26) * [0.92, 0.82, 0.66][k] * a1, 3.5)
+        }
+      }
+      pen.restore()
+
+      // 소멸 배지 (대화 종료 후 선명히 표시)
+      if (fade1 > 0.2) {
+        pill(
+          pen,
+          box1.x + box1.w / 2,
+          box1.y + box1.h - (narrow ? 25 : 30),
+          L('대화 종료 후 소멸', 'Cleared after chat'),
+          CORAL,
+          phase(fade1, 0.2, 0.9),
+          { size: 11, align: 'center' }
+        )
+      }
+    }
+
+    // 질문 2 + 원본 처음부터 재검색
+    const q2Come = phase(time, Q2_TIME, Q2_TIME + 0.6)
+    const box2 = narrow
+      ? { x: x + 114, y: y + 132, w: 200, h: 86 }
+      : { x: x + 18, y: y + 290, w: w - 36, h: 128 }
+
+    if (q2Come > 0) {
+      // 원본으로 되돌아가는 재검색 곡선 + 화살촉
+      const loopA = narrow ? [box2.x, box2.y + 30] : [box2.x + box2.w - 14, box2.y + 16]
+      const loopB = narrow ? [chunks[2].cx + 16, chunks[2].cy + 6] : [chunks[2].cx + 10, chunks[2].cy + 25]
+      const loopG = phase(time, RAG_PULL2[0] - 0.3, RAG_PULL2[0] + 0.8)
+      if (loopG > 0) {
+        pen.strokeStyle = rgba(CORAL, 0.85)
+        pen.lineWidth = 1.8
+        pen.setLineDash([4, 3])
+        pen.beginPath()
+        for (let k = 0; k <= 20; k++) {
+          const pt = way(loopA, loopB, narrow ? 0.16 : 0.28, (loopG * k) / 20)
+          pen[k ? 'lineTo' : 'moveTo'](...pt)
+        }
+        pen.stroke()
+        pen.setLineDash([])
+        if (loopG > 0.95) {
+          const prev = way(loopA, loopB, narrow ? 0.16 : 0.28, 0.92)
+          const ang = Math.atan2(loopB[1] - prev[1], loopB[0] - prev[0])
+          pen.fillStyle = rgba(CORAL, 0.9)
+          pen.beginPath()
+          pen.moveTo(loopB[0], loopB[1])
+          pen.lineTo(loopB[0] - 7 * Math.cos(ang - 0.45), loopB[1] - 7 * Math.sin(ang - 0.45))
+          pen.lineTo(loopB[0] - 7 * Math.cos(ang + 0.45), loopB[1] - 7 * Math.sin(ang + 0.45))
+          pen.closePath()
+          pen.fill()
+        }
+        spark(pen, loopA, loopB, narrow ? 0.16 : 0.28, (time - RAG_PULL2[0]) / 1.4, CORAL)
+      }
+
+      // 조각 2개 다시 날아옴
+      for (let j = 0; j < 2; j++) {
+        const ci = j + 1
+        const go = clamp((time - RAG_PULL2[0] - 0.6 - 0.35 * j) / 1.1)
+        if (go > 0 && go < 1) {
+          const e = phase(go, 0, 1)
+          miniDoc(
+            pen,
+            mix(chunks[ci].cx, box2.x + 36 + j * 36, e),
+            mix(chunks[ci].cy, box2.y + 42, e),
+            22,
+            28,
+            chunks[ci].hue,
+            0.9,
+            1 - phase(go, 0.8, 1)
+          )
+        }
+      }
+
+      pen.save()
+      pen.globalAlpha = q2Come
+      paper(pen, box2.x, box2.y, box2.w, box2.h, 6, 8)
+      pill(pen, box2.x + 8, box2.y + 8, L('질문 2: Arg175His', 'Q2: Arg175His'), PURPLE, 1, { size: 11 })
+      const a2 = phase(time, RAG_ANS2[0], RAG_ANS2[1])
+      txt(pen, box2.x + 12, box2.y + (narrow ? 46 : 52), L('원본 처음부터 다시 검색', 'Re-searches raw chunks'), Math.max(0.4, a2), {
+        size: 11.5,
+        weight: 600,
+        color: CORAL,
+      })
+      if (a2 > 0) {
+        pen.fillStyle = rgba(INK, 0.28 * a2)
+        const linesN = narrow ? 2 : 3
+        for (let k = 0; k < linesN; k++) {
+          pen.fillRect(box2.x + 12, box2.y + (narrow ? 56 : 64) + k * 10, (box2.w - 26) * [0.9, 0.78, 0.6][k] * a2, 3.5)
+        }
+      }
+      if (!narrow) {
+        pill(pen, box2.x + box2.w / 2, box2.y + box2.h - 30, L('이전 답변 연결 없음', 'No link to Q1 answer'), CORAL, a2, {
+          size: 11,
+          align: 'center',
+        })
+      }
+      pen.restore()
+    }
+
+    if (narrow) {
+      txt(pen, x + 57, y + 188, L('매 질문마다', 'Every query'), 0.85, { size: 11, weight: 600, align: 'center', color: CORAL })
+      txt(pen, x + 57, y + 205, L('처음부터 검색', 'starts over'), 0.85, { size: 11, weight: 600, align: 'center', color: CORAL })
+    } else {
+      txt(pen, x + w / 2, y + h - 14, L('매 질문마다 재검색 및 초기화', 'Re-searches and resets each session'), 0.88, {
+        size: 11.5,
+        weight: 600,
+        align: 'center',
+        color: CORAL,
+      })
+    }
+  }
+
+  /* ---- 오른쪽: 축적형 LLM-Wiki ---- */
+
+  function drawWikiPage(pen, box, title, subtitle, linkText, rows, time, come, glow) {
+    if (come <= 0) return
+    const { x, y, w, h } = box
+    pen.save()
+    pen.globalAlpha = come
+    pen.translate(x + w / 2, y + h / 2)
+    pen.scale(0.86 + 0.14 * come, 0.86 + 0.14 * come)
+    pen.translate(-w / 2, -h / 2)
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.82 * glow)
+      pen.beginPath()
+      pen.roundRect(-5, -5, w + 10, h + 10, 8)
+      pen.fill()
+    }
+    paper(pen, 0, 0, w, h, 5, 11)
+    // 페이지 제목
+    txt(pen, 10, 21, '#', 0.85, { size: 13, weight: 700, color: TEAL })
+    txt(pen, 22, 21, title, 1, { size: 13, weight: 600, color: INK })
+    if (subtitle) {
+      txt(pen, 10, 36, subtitle, 0.78, { size: 11, font: MONO, color: BLUE })
+    }
+    pen.strokeStyle = rgba(INK, 0.12)
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.moveTo(10, subtitle ? 43 : 29)
+    pen.lineTo(w - 10, subtitle ? 43 : 29)
+    pen.stroke()
+
+    // 누적되는 본문 항목들
+    const startY = subtitle ? 59 : 46
+    const stepY = P.narrow ? 26 : 31
+    rows.forEach((r, i) => {
+      const g = phase(time, r.at, r.at + 0.6)
+      if (g <= 0) return
+      const fresh = 1 - phase(time, r.at + 0.7, r.at + 1.8)
+      const ry = startY + i * stepY
+      if (fresh > 0) {
+        pen.fillStyle = rgba(MARK, 0.55 * fresh)
+        pen.beginPath()
+        pen.roundRect(8, ry - 12, (w - 16) * g, 20, 3)
+        pen.fill()
+      }
+      pen.fillStyle = rgba(r.hue, 0.9)
+      pen.fillRect(10, ry - 9, 3, 13)
+      txt(pen, 18, ry + 1, r.label, g, { size: 11, weight: r.bold ? 600 : 400, color: r.bold ? r.hue : INK })
+      pen.fillStyle = rgba(r.hue, 0.35 * g)
+      pen.fillRect(18, ry + 6, (w - 30) * r.bar * g, 2.6)
+    })
+
+    // 하단 [[링크]]
+    const lk = phase(time, WIKI_LINK[0] + 0.4, WIKI_LINK[1])
+    if (lk > 0) {
+      pen.fillStyle = rgba(TEAL, 0.1 * lk)
+      pen.beginPath()
+      pen.roundRect(10, h - 26, w - 20, 19, 4)
+      pen.fill()
+      txt(pen, 16, h - 13, linkText, lk, { size: 11.5, weight: 600, font: P.font, color: TEAL })
+    }
+    pen.restore()
+  }
+
+  function drawWiki(pen, time, view) {
+    const { wiki, folder, qDock, agent, p1, p2, narrow } = P
+    const { L } = view
+    const { x, y, w, h } = wiki
+
+    // 영역 프레임
+    pen.fillStyle = 'rgba(255,255,255,0.62)'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 12)
+    pen.fill()
+    pen.strokeStyle = rgba(TEAL, 0.42)
+    pen.lineWidth = 1.3
+    pen.stroke()
+    txt(pen, x + w / 2, y + 22, L('축적형 LLM-Wiki', 'Accumulating LLM-Wiki'), 1, { size: 13.5, weight: 600, align: 'center', color: TEAL })
+
+    // 읽기 전용 원본 폴더 (자물쇠 표시)
+    const readLit = lit(time, WIKI_READ[0], WIKI_READ[1])
+    pen.save()
+    // 폴더 탭
+    pen.fillStyle = rgba(TEAL, 0.16)
+    pen.beginPath()
+    pen.roundRect(folder.x, folder.y - 8, 62, 14, [5, 5, 0, 0])
+    pen.fill()
+    paper(pen, folder.x, folder.y, folder.w, folder.h, 6, 8)
+    padlock(pen, folder.x + 15, folder.y + 18, 0.85)
+    txt(
+      pen,
+      folder.x + 26,
+      folder.y + 21,
+      narrow ? L('원본 (읽기 전용)', 'Raw (read-only)') : L('원본 폴더 (읽기 전용)', 'Raw folder (read-only)'),
+      0.95,
+      { size: narrow ? 11 : 11.5, weight: 600, color: TEAL }
+    )
+    miniDoc(pen, folder.x + 32, folder.y + folder.h - 19, 22, 26, CORAL, readLit * 0.85, 0.95)
+    miniDoc(pen, folder.x + 64, folder.y + folder.h - 19, 22, 26, BLUE, readLit * 0.85, 0.95)
+    txt(pen, folder.x + 84, folder.y + folder.h - 15, L('수정 금지', 'Locked'), 0.78, {
+      size: 11,
+      weight: 600,
+      color: INK,
+    })
+    pen.restore()
+
+    // 질문 도크 (질문 1, 질문 2)
+    pen.save()
+    pen.fillStyle = 'rgba(233,238,238,0.65)'
+    pen.beginPath()
+    pen.roundRect(qDock.x, qDock.y, qDock.w, qDock.h, 7)
+    pen.fill()
+    pen.strokeStyle = rgba(INK, 0.15)
+    pen.lineWidth = 0.9
+    pen.stroke()
+    const wq1 = phase(time, WIKI_Q1, WIKI_Q1 + 0.5)
+    const wq2 = phase(time, Q2_TIME + 0.5, Q2_TIME + 1.1)
+    if (wq1 > 0) {
+      pill(pen, qDock.x + 8, qDock.y + 8, L('질문 1: TP53 기능', 'Q1: TP53 role'), BLUE, wq1, { size: 11 })
+    }
+    if (wq2 > 0) {
+      pill(pen, qDock.x + 8, qDock.y + (narrow ? 36 : 42), L('질문 2: Arg175His', 'Q2: Arg175His'), PURPLE, wq2, { size: 11 })
+    }
+    if (wq1 <= 0) {
+      txt(pen, qDock.x + qDock.w / 2, qDock.y + qDock.h / 2 + 4, L('질문 대기', 'Queries'), 0.45, {
+        size: 11.5,
+        align: 'center',
+        color: INK,
+      })
+    }
+    pen.restore()
+
+    // 에이전트 <-> 폴더 읽기 선
+    if (readLit > 0) {
+      const fOut = [folder.x + folder.w * 0.72, folder.y + folder.h]
+      pen.strokeStyle = rgba(MARK, 0.88 * readLit)
+      pen.lineWidth = 3.2
+      pen.beginPath()
+      pen.moveTo(...fOut)
+      pen.lineTo(...agent)
+      pen.stroke()
+      spark(pen, fOut, agent, 0, (time - WIKI_READ[0]) / 2.2, DEEP)
+    }
+
+    // 페이지 사이 [[링크]] 연결선
+    const linkG = phase(time, WIKI_LINK[0], WIKI_LINK[1])
+    const linkA = [p1.x + p1.w, p1.y + p1.h * 0.52]
+    const linkB = [p2.x, p2.y + p2.h * 0.52]
+    const linkHot = Math.max(lit(time, WIKI_Q1 + 1.0, WIKI_SAVE1 + 1.2), lit(time, WIKI_Q2_HOP[0], WIKI_Q2_APPEND + 1.2))
+    if (linkG > 0) {
+      if (linkHot > 0) {
+        pen.strokeStyle = rgba(MARK, 0.92 * linkHot)
+        pen.lineWidth = 7
+        pen.beginPath()
+        pen.moveTo(...linkA)
+        pen.lineTo(mix(linkA[0], linkB[0], linkG), mix(linkA[1], linkB[1], linkG))
+        pen.stroke()
+      }
+      pen.strokeStyle = rgba(TEAL, 0.85)
+      pen.lineWidth = 2
+      pen.setLineDash([4, 3])
+      pen.beginPath()
+      pen.moveTo(...linkA)
+      pen.lineTo(mix(linkA[0], linkB[0], linkG), mix(linkA[1], linkB[1], linkG))
+      pen.stroke()
+      pen.setLineDash([])
+      if (linkG > 0.9) {
+        pen.fillStyle = rgba(TEAL, 0.95)
+        for (const pt of [linkA, linkB]) {
+          pen.beginPath()
+          pen.arc(pt[0], pt[1], 3, 0, Math.PI * 2)
+          pen.fill()
+        }
+      }
+    }
+
+    // 에이전트 -> 위키 페이지 작성 및 질의 스파크
+    const p1Top = [p1.x + p1.w * 0.68, p1.y]
+    const p2Top = [p2.x + p2.w * 0.32, p2.y]
+    const q1Out = [qDock.x + 24, qDock.y + qDock.h]
+    spark(pen, agent, p1Top, 0, (time - WIKI_WRITE[0]) / 1.4, CORAL)
+    spark(pen, agent, p2Top, 0, (time - (WIKI_WRITE[0] + 1.2)) / 1.4, BLUE)
+    spark(pen, q1Out, agent, 0, (time - (WIKI_Q1 + 0.3)) / 0.8, BLUE)
+    spark(pen, agent, p1Top, 0, (time - (WIKI_Q1 + 1.0)) / 0.9, DEEP)
+    spark(pen, linkA, linkB, 0, (time - (WIKI_SAVE1 - 0.3)) / 1.0, DEEP)
+    // 질문 2: 링크를 따라 바로 답을 이어 붙임
+    spark(pen, q1Out, agent, 0, (time - (Q2_TIME + 0.8)) / 0.8, PURPLE)
+    spark(pen, agent, p1Top, 0, (time - WIKI_Q2_HOP[0]) / 0.9, DEEP)
+    spark(pen, linkA, linkB, 0, (time - (WIKI_Q2_HOP[0] + 0.9)) / 1.1, DEEP)
+    spark(pen, p2Top, agent, 0, (time - (WIKI_Q2_HOP[0] + 2.0)) / 0.9, GREEN)
+
+    // 위키 페이지 1 (TP53) & 페이지 2 (변이)
+    const p1Come = phase(time, WIKI_WRITE[0], WIKI_WRITE[0] + 0.7)
+    const p2Come = phase(time, WIKI_WRITE[0] + 1.0, WIKI_WRITE[0] + 1.7)
+    const p1Glow = Math.max(lit(time, WIKI_Q1 + 1.4, WIKI_SAVE1 + 1.8), lit(time, WIKI_Q2_HOP[0] + 0.4, WIKI_Q2_HOP[0] + 1.4))
+    const p2Glow = Math.max(lit(time, WIKI_SAVE1 + 0.4, WIKI_SAVE1 + 1.8), lit(time, WIKI_Q2_HOP[0] + 1.6, WIKI_Q2_APPEND + 1.6))
+
+    drawWikiPage(
+      pen,
+      p1,
+      'TP53',
+      L('종양억제유전자', 'Tumor suppressor'),
+      L('[[변이]]', '[[Variant]]'),
+      [
+        { at: WIKI_WRITE[0] + 0.5, label: L('세포주기 정지 요약', 'Cell-cycle arrest'), hue: TEAL, bar: 0.92 },
+        { at: WIKI_SAVE1, label: L('질문 1 답변 누적', 'Q1 answer added'), hue: BLUE, bar: 0.86, bold: true },
+        { at: WIKI_SAVE1 + 0.9, label: L('수정 근거: 조건 차이', 'Note: assay context'), hue: DEEP, bar: 0.78, bold: true },
+      ],
+      time,
+      p1Come,
+      p1Glow
+    )
+
+    drawWikiPage(
+      pen,
+      p2,
+      L('변이', 'Variant'),
+      'p.Arg175His',
+      '[[TP53]]',
+      [
+        { at: WIKI_WRITE[0] + 1.5, label: L('175번 구조 변화', 'Pos. 175 shift'), hue: TEAL, bar: 0.88 },
+        { at: WIKI_SAVE1 + 0.6, label: L('TP53 결합 약화 연결', 'Linked to TP53'), hue: BLUE, bar: 0.82 },
+        { at: WIKI_Q2_APPEND, label: L('질문 2 답변 이어붙임', 'Q2 answer appended'), hue: GREEN, bar: 0.95, bold: true },
+      ],
+      time,
+      p2Come,
+      p2Glow
+    )
+
+    // 에이전트 로봇
+    const busy = Math.max(
+      readLit,
+      lit(time, WIKI_WRITE[0], WIKI_WRITE[1]),
+      lit(time, WIKI_Q1 + 0.4, WIKI_SAVE1 + 1.2),
+      lit(time, WIKI_Q2_HOP[0] - 0.3, WIKI_Q2_APPEND + 1.2)
+    )
+    robot(pen, time, busy, view)
+
+    // 하단 누적 요약
+    txt(
+      pen,
+      x + w / 2,
+      y + h - (narrow ? 14 : 14),
+      L('원본 보존 + 링크를 따라 답변과 수정 근거 누적', 'Originals locked + linked answers accumulate'),
+      phase(time, WIKI_SAVE1, WIKI_SAVE1 + 1),
+      { size: narrow ? 11 : 11.5, weight: 600, align: 'center', color: TEAL }
+    )
+  }
+
+  function paint(pen, time, view) {
+    const { W, H } = P
+    pen.globalAlpha = 1
+    pen.globalCompositeOperation = 'source-over'
+    pen.textBaseline = 'alphabetic'
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    drawRag(pen, time, view)
+    drawWiki(pen, time, view)
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 660] : [722, 478]),
+    setup(view) {
+      setup(view)
+    },
+    paint,
+    caption(time, { L }) {
+      if (time < RAG_FADE[0] - 0.2) return L('왼쪽 RAG는 첫 질문에 맞춰 원본 조각 두 개를 임시로 불러오고 오른쪽 에이전트는 잠긴 원본 폴더의 자료를 차례로 읽는다.', 'On the left, RAG pulls two temporary raw chunks for the first query, while the agent on the right reads the locked source folder.')
+      if (time < WIKI_Q1) return L('왼쪽 임시 답변이 대화 종료와 함께 흐려지는 동안 오른쪽 에이전트는 TP53과 변이 위키 페이지를 작성해 [[링크]]로 잇는다.', 'As the temporary RAG answer fades after the chat ends, the agent writes TP53 and variant wiki pages joined by [[links]].')
+      if (time < Q2_TIME) return L('첫 질문의 답변과 생각 수정 근거가 위키 페이지 본문에 새 줄로 차곡차곡 쌓인다.', 'The first answer and the evidence for revising an earlier idea accumulate as new lines on the wiki pages.')
+      if (time < WIKI_Q2_APPEND + 0.6) return L('두 번째 질문이 들어오면 왼쪽은 원본 조각을 처음부터 다시 검색하고 오른쪽 에이전트는 이어 둔 링크를 따라 바로 변이 페이지로 이동한다.', 'For the second query, RAG searches raw chunks from scratch again, while the wiki agent follows the link straight to the variant page.')
+      return L('원본 폴더는 읽기 전용으로 보존되며 질문을 거듭할수록 답변과 수정 근거가 위키 페이지에 누적된다.', 'The original folder stays read-only while answers and revision notes accumulate in the wiki across questions.')
+    },
+    alt: ({ L }) =>
+      L(
+        '왼쪽 일회성 RAG에서는 질문 1에 원본 조각 두 개를 검색해 만든 임시 답변이 대화 종료 뒤 흐려져 사라지고 질문 2에서 원본을 처음부터 다시 검색한다. 오른쪽 축적형 LLM-Wiki에서는 AI 에이전트가 잠긴 읽기 전용 원본 폴더를 읽어 TP53과 변이 위키 페이지를 쓰고 링크로 연결하며 질문 1의 답과 수정 근거를 누적한 뒤 질문 2의 답을 링크를 따라 바로 이어 붙인다.',
+        'On the left, one-off RAG retrieves two raw chunks for Question 1, loses the temporary answer after the chat ends, and searches raw chunks again for Question 2. On the right, an AI agent reads a locked source folder to build linked TP53 and variant wiki pages, accumulates answers and revision notes, and follows the link directly for Question 2.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

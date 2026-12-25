@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>관찰의 상관관계와 CRISPR 개입의 인과관계</title>
+</head>
+<body>
+<noscript><img src="ch03-correlation-vs-intervention.png" alt="배양 온도 교란변수로 유전자 A와 B가 함께 움직이는 관찰 산점도와 CRISPR 분자 가위로 유전자 A를 차단해 인과 유무를 가려내는 개입 실험 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 3장. 관찰 데이터의 상관관계와 CRISPR 개입의 인과관계 (로봇 없음).
+ *
+ * 왼쪽(위)에서는 배양 온도 게이지가 오르내리자 유전자 A와 유전자 B의 발현 막대가 함께 변하고
+ * 산점도에 세포 점(점 하나가 세포 하나)들이 대각선으로 쌓인다.
+ * 오른쪽(아래)에서는 배양 온도를 37도로 고정한 채 CRISPR 분자 가위가 유전자 A를 직접 차단한다.
+ * 왼쪽 갈래(인과 없음: 유전자 B 유지)와 오른쪽 갈래(인과 있음: 유전자 B 함께 하락)가 나란히 구분된다.
+ */
+(() => {
+  const { clamp, mix, phase, seeded } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const SAGE = [58, 142, 128]
+  const PLUM = [150, 112, 168]
+  const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const lit = (time, from, to) => phase(time, from, from + 0.28) * (1 - phase(time, to, to + 0.45))
+
+  const END = 30
+
+  // 모의 세포 산점도 데이터 (저온~고온까지 대각선 전반에 고르게 분포)
+  const CELLS = (() => {
+    const rnd = seeded(42)
+    const list = []
+    for (let i = 0; i < 34; i++) {
+      // 파동에 따라 고온과 저온을 오가며 고르게 표본 추출
+      const wave = 0.5 + 0.44 * Math.sin(((i + 0.5) / 34) * Math.PI * 3.0 - 0.5)
+      const spread = (i % 2 === 0 ? 0.14 : -0.14) * (rnd() - 0.35)
+      const tempNorm = clamp(mix((i + 0.5) / 34, wave, 0.55) + spread)
+      const a = clamp(0.12 + 0.76 * tempNorm + 0.15 * (rnd() - 0.5))
+      const b = clamp(0.12 + 0.76 * tempNorm + 0.15 * (rnd() - 0.5))
+      list.push({ tempNorm, a, b, at: 1.5 + (9.9 * i) / 33 })
+    }
+    return list
+  })()
+
+  // DNA 염기 서열 색 (규격 고정: A 청록, C 파랑, G 황금, T 산호)
+  const BASE_SEQ = 'ATGCGATCGTAC'
+  const BASE_COLOR = { A: SAGE, C: BLUE, G: DEEP, T: CORAL }
+
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 656 : 476
+
+    const obs = narrow ? { x: 10, y: 10, w: 330, h: 284 } : { x: 14, y: 12, w: 338, h: 452 }
+    const intv = narrow ? { x: 10, y: 302, w: 330, h: 344 } : { x: 364, y: 12, w: 344, h: 452 }
+
+    const meterCard = narrow
+      ? { x: obs.x + 8, y: obs.y + 34, w: 142, h: 240 }
+      : { x: obs.x + 12, y: obs.y + 38, w: 314, h: 174 }
+    const scatCard = narrow
+      ? { x: obs.x + 158, y: obs.y + 34, w: 164, h: 240 }
+      : { x: obs.x + 12, y: obs.y + 222, w: 314, h: 218 }
+
+    const cutCard = narrow
+      ? { x: intv.x + 8, y: intv.y + 34, w: 314, h: 98 }
+      : { x: intv.x + 12, y: intv.y + 38, w: 320, h: 138 }
+    const brLeft = narrow
+      ? { x: intv.x + 8, y: intv.y + 140, w: 153, h: 194 }
+      : { x: intv.x + 12, y: intv.y + 186, w: 154, h: 254 }
+    const brRight = narrow
+      ? { x: intv.x + 169, y: intv.y + 140, w: 153, h: 194 }
+      : { x: intv.x + 178, y: intv.y + 186, w: 154, h: 254 }
+
+    P = { W, H, narrow, font: view.font, obs, intv, meterCard, scatCard, cutCard, brLeft, brRight }
+  }
+
+  /* ---- 기본 도형 ---- */
+
+  function text(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0) return
+    const sz = Math.max(11, size)
+    pen.font = `${weight} ${sz}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function panel(pen, r, badge, title, active) {
+    pen.save()
+    pen.fillStyle = 'rgba(255,255,255,0.52)'
+    pen.beginPath()
+    pen.roundRect(r.x, r.y, r.w, r.h, 12)
+    pen.fill()
+    pen.strokeStyle = active > 0.05 ? rgba(TEAL, 0.35 + 0.45 * active) : rgba(INK, 0.14)
+    pen.lineWidth = active > 0.05 ? 1.5 : 1
+    pen.stroke()
+    pen.restore()
+
+    pen.fillStyle = rgba(TEAL, 0.92)
+    pen.beginPath()
+    pen.roundRect(r.x + 10, r.y + 8, 22, 19, 9.5)
+    pen.fill()
+    text(pen, r.x + 21, r.y + 21.5, badge, 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
+    text(pen, r.x + 39, r.y + 22, title, 1, { size: 12.5, weight: 600 })
+  }
+
+  function paper(pen, x, y, w, h, r = 5, blur = 8) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.18)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 2
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.18)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function dotAt(pen, x, y, r, color, alpha = 1) {
+    pen.fillStyle = rgba(color, alpha)
+    pen.beginPath()
+    pen.arc(x, y, r, 0, Math.PI * 2)
+    pen.fill()
+  }
+
+  function arrow(pen, x1, y1, x2, y2, col, width = 1.6, dash = []) {
+    pen.save()
+    pen.strokeStyle = col
+    pen.fillStyle = col
+    pen.lineWidth = width
+    pen.setLineDash(dash)
+    pen.beginPath()
+    pen.moveTo(x1, y1)
+    pen.lineTo(x2, y2)
+    pen.stroke()
+    pen.setLineDash([])
+    const ang = Math.atan2(y2 - y1, x2 - x1)
+    const sz = 6
+    pen.beginPath()
+    pen.moveTo(x2, y2)
+    pen.lineTo(x2 - sz * Math.cos(ang - 0.45), y2 - sz * Math.sin(ang - 0.45))
+    pen.lineTo(x2 - sz * Math.cos(ang + 0.45), y2 - sz * Math.sin(ang + 0.45))
+    pen.closePath()
+    pen.fill()
+    pen.restore()
+  }
+
+  /** 곡선 화살표 */
+  function curvedArrow(pen, x1, y1, cx, cy, x2, y2, col, width = 1.6, dash = []) {
+    pen.save()
+    pen.strokeStyle = col
+    pen.fillStyle = col
+    pen.lineWidth = width
+    pen.setLineDash(dash)
+    pen.beginPath()
+    pen.moveTo(x1, y1)
+    pen.quadraticCurveTo(cx, cy, x2, y2)
+    pen.stroke()
+    pen.setLineDash([])
+    const ang = Math.atan2(y2 - cy, x2 - cx)
+    const sz = 6
+    pen.beginPath()
+    pen.moveTo(x2, y2)
+    pen.lineTo(x2 - sz * Math.cos(ang - 0.45), y2 - sz * Math.sin(ang - 0.45))
+    pen.lineTo(x2 - sz * Math.cos(ang + 0.45), y2 - sz * Math.sin(ang + 0.45))
+    pen.closePath()
+    pen.fill()
+    pen.restore()
+  }
+
+  /** 온도계 게이지 */
+  function drawThermometer(pen, cx, topY, stemH, norm, glow = 0) {
+    const bulbY = topY + stemH + 7
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.55 * glow)
+      pen.beginPath()
+      pen.roundRect(cx - 11, topY - 4, 22, stemH + 24, 11)
+      pen.fill()
+    }
+    pen.fillStyle = '#eef3f3'
+    pen.strokeStyle = rgba(INK, 0.42)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(cx - 5.5, topY, 11, stemH + 6, 5.5)
+    pen.fill()
+    pen.stroke()
+    pen.beginPath()
+    pen.arc(cx, bulbY, 10, 0, Math.PI * 2)
+    pen.fill()
+    pen.stroke()
+
+    const fillH = Math.max(4, stemH * clamp(norm))
+    const col = norm > 0.55 ? CORAL : norm < 0.35 ? BLUE : DEEP
+    pen.fillStyle = rgba(col, 0.92)
+    pen.beginPath()
+    pen.roundRect(cx - 3.2, topY + stemH - fillH + 4, 6.4, fillH + 4, 3)
+    pen.fill()
+    dotAt(pen, cx, bulbY, 7.2, col, 0.95)
+  }
+
+  /** CRISPR 분자 가위 */
+  function drawScissors(pen, cx, cy, openAngle, sc = 1, alpha = 1) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(cx, cy)
+    pen.scale(sc, sc)
+    for (const dir of [-1, 1]) {
+      pen.save()
+      pen.rotate(dir * openAngle)
+      pen.fillStyle = rgba(TEAL, 0.95)
+      pen.beginPath()
+      pen.moveTo(0, 0)
+      pen.lineTo(dir * 4.5, 21)
+      pen.lineTo(0, 25)
+      pen.lineTo(-dir * 1.5, 2)
+      pen.closePath()
+      pen.fill()
+      pen.strokeStyle = rgba(INK, 0.9)
+      pen.lineWidth = 2.2
+      pen.beginPath()
+      pen.moveTo(0, 0)
+      pen.lineTo(dir * 5.5, -10)
+      pen.stroke()
+      pen.beginPath()
+      pen.arc(dir * 9, -15, 5, 0, Math.PI * 2)
+      pen.stroke()
+      pen.restore()
+    }
+    dotAt(pen, 0, 0, 2.8, CORAL)
+    pen.restore()
+  }
+
+  /* ---- 1. 관찰 데이터 패널 ---- */
+
+  function drawObs(pen, time, view) {
+    const { obs, meterCard, scatCard, narrow } = P
+    const obsAct = lit(time, 0.6, 11.8)
+    panel(pen, obs, '1', view.L('관찰 데이터 (교란변수)', 'Observational data (confounder)'), obsAct)
+
+    const tOsc = time < 12.0 ? clamp(0.5 + 0.42 * Math.sin(((time - 1.2) / 10.5) * Math.PI * 3.0 - 0.5)) : 0.72
+    const tempC = 33 + 8 * tOsc
+    const barA = clamp(0.18 + 0.72 * tOsc + (time < 12 ? 0.04 * Math.sin(time * 4.1) : 0))
+    const barB = clamp(0.18 + 0.72 * tOsc - (time < 12 ? 0.04 * Math.cos(time * 3.7) : 0))
+
+    // 온도 게이지 + 유전자 A/B 발현 막대 카드
+    paper(pen, meterCard.x, meterCard.y, meterCard.w, meterCard.h, 5)
+    text(pen, meterCard.x + 10, meterCard.y + 18, view.L('배양 온도와 발현 변동', 'Temp & expression'), 1, { size: 11.5, weight: 600, color: TEAL })
+
+    const thX = narrow ? meterCard.x + 32 : meterCard.x + 48
+    const thTop = narrow ? meterCard.y + 52 : meterCard.y + 50
+    const thH = narrow ? 88 : 78
+    drawThermometer(pen, thX, thTop, thH, tOsc, obsAct * 0.75)
+    text(pen, thX, thTop - 8, `${tempC.toFixed(1)}°C`, 0.95, { size: 11, weight: 600, font: MONO, align: 'center', color: tOsc > 0.55 ? CORAL : BLUE })
+    text(pen, thX, thTop + thH + 31, view.L('배양 온도', 'Temp'), 0.9, { size: 11, weight: 600, align: 'center' })
+
+    const baseY = narrow ? meterCard.y + 164 : meterCard.y + 148
+    const maxBar = narrow ? 84 : 76
+    const ax = narrow ? meterCard.x + 86 : meterCard.x + 182
+    const bx = narrow ? meterCard.x + 120 : meterCard.x + 258
+    const bw = narrow ? 22 : 34
+
+    // 곡선 교란변수 화살표 (온도 -> 유전자 A 위쪽, 유전자 B 위쪽)
+    if (!narrow) {
+      text(pen, meterCard.x + 132, meterCard.y + 40, view.L('공통 원인 (교란변수)', 'Shared confounder'), 0.9, { size: 11, weight: 600, align: 'center', color: PLUM })
+      curvedArrow(pen, thX + 18, thTop + 20, (thX + ax) / 2 + 12, thTop + 2, ax, baseY - maxBar + 8, rgba(PLUM, 0.8), 1.6, [4, 3])
+      curvedArrow(pen, thX + 18, thTop + 12, (thX + bx) / 2 + 22, thTop - 8, bx, baseY - maxBar + 8, rgba(PLUM, 0.8), 1.6, [4, 3])
+    } else {
+      arrow(pen, thX + 14, thTop + 16, ax - 12, thTop + 16, rgba(PLUM, 0.78), 1.4, [3, 3])
+    }
+
+    pen.strokeStyle = rgba(INK, 0.38)
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.moveTo(ax - bw / 2 - 8, baseY)
+    pen.lineTo(bx + bw / 2 + 8, baseY)
+    pen.stroke()
+
+    const hA = maxBar * barA
+    const hB = maxBar * barB
+    if (obsAct > 0.2) {
+      pen.fillStyle = rgba(MARK, 0.35 * obsAct)
+      pen.fillRect(ax - bw / 2 - 3, baseY - hA - 3, bw + 6, hA + 3)
+      pen.fillRect(bx - bw / 2 - 3, baseY - hB - 3, bw + 6, hB + 3)
+    }
+    pen.fillStyle = rgba(BLUE, 0.9)
+    pen.beginPath()
+    pen.roundRect(ax - bw / 2, baseY - hA, bw, hA, [4, 4, 0, 0])
+    pen.fill()
+    pen.fillStyle = rgba(SAGE, 0.9)
+    pen.beginPath()
+    pen.roundRect(bx - bw / 2, baseY - hB, bw, hB, [4, 4, 0, 0])
+    pen.fill()
+
+    text(pen, ax, baseY + 15, narrow ? 'A' : view.L('유전자 A', 'Gene A'), 1, { size: 11, weight: 600, align: 'center', color: BLUE })
+    text(pen, bx, baseY + 15, narrow ? 'B' : view.L('유전자 B', 'Gene B'), 1, { size: 11, weight: 600, align: 'center', color: SAGE })
+
+    if (narrow) {
+      pen.fillStyle = rgba(PLUM, 0.14)
+      pen.beginPath()
+      pen.roundRect(meterCard.x + 12, meterCard.y + 206, meterCard.w - 24, 22, 11)
+      pen.fill()
+      text(pen, meterCard.x + meterCard.w / 2, meterCard.y + 221, view.L('함께 변동 (상관)', 'Co-varying'), 1, { size: 11, weight: 600, align: 'center', color: PLUM })
+    }
+
+    // 산점도 카드 (점 하나가 세포 하나)
+    paper(pen, scatCard.x, scatCard.y, scatCard.w, scatCard.h, 5)
+    text(pen, scatCard.x + 10, scatCard.y + 18, view.L('세포 발현 산점도', 'Cell scatter plot'), 1, { size: 11.5, weight: 600, color: TEAL })
+    const noteY = narrow ? scatCard.y + 34 : scatCard.y + 18
+    const noteX = narrow ? scatCard.x + 10 : scatCard.x + scatCard.w - 10
+    text(pen, noteX, noteY, view.L('점 하나가 세포 하나', 'Each dot is one cell'), 0.95, {
+      size: 11,
+      weight: 600,
+      align: narrow ? 'left' : 'right',
+      color: CORAL,
+    })
+
+    const px0 = scatCard.x + (narrow ? 28 : 42)
+    const px1 = scatCard.x + scatCard.w - 14
+    const py0 = scatCard.y + scatCard.h - 32
+    const py1 = scatCard.y + (narrow ? 56 : 42)
+    const pw = px1 - px0
+    const ph = py0 - py1
+
+    pen.strokeStyle = rgba(INK, 0.08)
+    pen.lineWidth = 0.7
+    for (let k = 1; k <= 3; k++) {
+      const gx = px0 + (pw * k) / 4
+      const gy = py0 - (ph * k) / 4
+      pen.beginPath()
+      pen.moveTo(gx, py0)
+      pen.lineTo(gx, py1)
+      pen.moveTo(px0, gy)
+      pen.lineTo(px1, gy)
+      pen.stroke()
+    }
+    pen.strokeStyle = rgba(INK, 0.5)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.moveTo(px0, py1)
+    pen.lineTo(px0, py0)
+    pen.lineTo(px1, py0)
+    pen.stroke()
+
+    text(pen, (px0 + px1) / 2, py0 + 18, view.L('유전자 A 발현 (모의)', 'Gene A expr (sim.)'), 0.88, { size: 11, align: 'center' })
+    text(pen, px0 - 6, py1 - 6, view.L('유전자 B', 'Gene B'), 0.88, { size: 11, align: 'left' })
+
+    const trendA = phase(time, 8.5, 11.5)
+    if (trendA > 0) {
+      pen.save()
+      pen.setLineDash([5, 4])
+      pen.strokeStyle = rgba(PLUM, 0.75 * trendA)
+      pen.lineWidth = 1.6
+      pen.beginPath()
+      pen.moveTo(px0 + pw * 0.08, py0 - ph * 0.08)
+      pen.lineTo(px0 + pw * 0.92, py0 - ph * 0.92)
+      pen.stroke()
+      pen.restore()
+    }
+
+    for (const c of CELLS) {
+      const pop = phase(time, c.at, c.at + 0.3)
+      if (pop <= 0) continue
+      const cx = px0 + pw * c.a
+      const cy = py0 - ph * c.b
+      const fresh = lit(time, c.at, c.at + 0.45)
+      if (fresh > 0) dotAt(pen, cx, cy, 7.5, MARK, 0.8 * fresh)
+      const col = c.tempNorm > 0.58 ? CORAL : c.tempNorm < 0.4 ? BLUE : TEAL
+      dotAt(pen, cx, cy, (narrow ? 3.2 : 3.8) * pop, col, 0.88 * pop)
+    }
+
+    if (!narrow && trendA > 0.3) {
+      pen.fillStyle = rgba(PLUM, 0.14 * trendA)
+      pen.beginPath()
+      pen.roundRect(px1 - 114, py0 - 26, 108, 20, 10)
+      pen.fill()
+      text(pen, px1 - 60, py0 - 12, view.L('가짜 상관 가능', 'May be spurious'), trendA, { size: 11, weight: 600, align: 'center', color: PLUM })
+    }
+  }
+
+  /* ---- 2. CRISPR 개입 실험 패널 ---- */
+
+  function drawIntervention(pen, time, view) {
+    const { intv, cutCard, brLeft, brRight, narrow } = P
+    const intAct = lit(time, 12.2, 29.5)
+    panel(pen, intv, '2', view.L('CRISPR 개입 실험 (녹아웃)', 'CRISPR intervention (knock-out)'), intAct)
+
+    // 상단: DNA 위 유전자 A 직접 차단 (분자 가위 + 깨끗한 절단 간격)
+    paper(pen, cutCard.x, cutCard.y, cutCard.w, cutCard.h, 5)
+    text(pen, cutCard.x + 10, cutCard.y + 18, view.L('유전자 A 직접 차단', 'Direct Gene A knockout'), 1, { size: 11.5, weight: 600, color: TEAL })
+
+    const fixW = narrow ? 106 : 114
+    pen.fillStyle = rgba(TEAL, 0.14)
+    pen.beginPath()
+    pen.roundRect(cutCard.x + cutCard.w - fixW - 8, cutCard.y + 5, fixW, 19, 9.5)
+    pen.fill()
+    text(pen, cutCard.x + cutCard.w - fixW / 2 - 8, cutCard.y + 18.5, view.L('온도 고정 37°C', 'Temp 37°C fixed'), 1, { size: 11, weight: 600, align: 'center', color: TEAL })
+
+    const cutDone = phase(time, 15.6, 16.4)
+    const cutFlash = lit(time, 14.2, 16.6)
+    const dnaY = cutCard.y + (narrow ? 72 : 94)
+    const xL = cutCard.x + 16
+    const xR = cutCard.x + cutCard.w - 16
+    const midX = (xL + xR) / 2
+    const gap = 16 * cutDone
+
+    if (cutFlash > 0) {
+      pen.fillStyle = rgba(MARK, 0.65 * cutFlash)
+      pen.beginPath()
+      pen.roundRect(midX - 54, dnaY - 15, 108, 30, 5)
+      pen.fill()
+    }
+
+    // 절단 시 양쪽으로 벌어지는 DNA 가닥
+    const drawStrand = (sx, ex) => {
+      pen.strokeStyle = rgba(INK, 0.65)
+      pen.lineWidth = 2
+      pen.beginPath()
+      pen.moveTo(sx, dnaY - 7)
+      pen.lineTo(ex, dnaY - 7)
+      pen.moveTo(sx, dnaY + 7)
+      pen.lineTo(ex, dnaY + 7)
+      pen.stroke()
+    }
+    drawStrand(xL, midX - gap)
+    drawStrand(midX + gap, xR)
+
+    // 절단 부위 붉은 끊김 선 표시
+    if (cutDone > 0.3) {
+      pen.strokeStyle = rgba(CORAL, 0.9 * cutDone)
+      pen.lineWidth = 1.8
+      for (const ex of [midX - gap, midX + gap]) {
+        pen.beginPath()
+        pen.moveTo(ex, dnaY - 9)
+        pen.lineTo(ex, dnaY + 9)
+        pen.stroke()
+      }
+    }
+
+    // 염기 눈금과 글자 (양쪽 절반에 고르게 배치되어 절단 시 절대 겹치지 않음)
+    const half = BASE_SEQ.length / 2
+    for (let i = 0; i < BASE_SEQ.length; i++) {
+      const ch = BASE_SEQ[i]
+      let bx
+      if (i < half) {
+        const leftEnd = midX - gap - 10
+        bx = xL + 8 + ((leftEnd - (xL + 8)) * i) / (half - 1)
+      } else {
+        const rightStart = midX + gap + 10
+        bx = rightStart + ((xR - 8 - rightStart) * (i - half)) / (half - 1)
+      }
+      pen.strokeStyle = rgba(BASE_COLOR[ch], 0.92)
+      pen.lineWidth = 2.4
+      pen.beginPath()
+      pen.moveTo(bx, dnaY - 6)
+      pen.lineTo(bx, dnaY + 6)
+      pen.stroke()
+      if (!narrow) {
+        text(pen, bx, dnaY + 23, ch, 0.92, { size: 11, weight: 600, font: MONO, align: 'center', color: BASE_COLOR[ch] })
+      }
+    }
+
+    // 가위 옆에 깔끔하게 배치되는 상태 배지 (DNA나 가위를 가리지 않음)
+    if (cutDone > 0.5) {
+      const bx = midX + (narrow ? 68 : 74)
+      const by = dnaY - (narrow ? 28 : 38)
+      pen.fillStyle = rgba(CORAL, 0.92 * cutDone)
+      pen.beginPath()
+      pen.roundRect(bx - 38, by - 10, 76, 20, 10)
+      pen.fill()
+      text(pen, bx, by + 4, view.L('A 차단 (0)', 'A cut (0)'), cutDone, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
+    } else {
+      text(pen, midX, dnaY - 15, view.L('유전자 A 구간', 'Gene A locus'), 0.9, { size: 11, weight: 600, align: 'center', color: BLUE })
+    }
+
+    // 분자 가위 (절단 간격 바로 위에서 깔끔하게 작동)
+    const scIn = phase(time, 12.6, 14.2)
+    const scOut = phase(time, 16.8, 17.8)
+    const scScale = narrow ? 0.78 : 0.95
+    const scX = mix(midX + 64, midX, scIn)
+    const scY = mix(cutCard.y + 34, dnaY - (narrow ? 22 : 28), scIn) - 6 * scOut
+    const snip = phase(time, 15.1, 15.8)
+    const angle = mix(0.46, 0.04, snip)
+    drawScissors(pen, scX, scY, angle, scScale, scIn * (1 - 0.25 * scOut))
+
+    drawBranch(pen, brLeft, false, time, view)
+    drawBranch(pen, brRight, true, time, view)
+  }
+
+  function drawBranch(pen, r, causal, time, view) {
+    const { narrow } = P
+    const startT = causal ? 24.0 : 18.0
+    const show = phase(time, startT - 0.5, startT + 0.3)
+    const drop = phase(time, startT + 0.5, startT + 2.1)
+    const active = lit(time, startT, startT + 4.8)
+
+    pen.save()
+    pen.globalAlpha = 0.28 + 0.72 * show
+    if (active > 0) {
+      pen.fillStyle = rgba(MARK, 0.45 * active)
+      pen.beginPath()
+      pen.roundRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 7)
+      pen.fill()
+    }
+    paper(pen, r.x, r.y, r.w, r.h, 5)
+
+    const headCol = causal ? TEAL : CORAL
+    pen.fillStyle = rgba(headCol, 0.14)
+    pen.beginPath()
+    pen.roundRect(r.x + 1, r.y + 1, r.w - 2, 24, [4, 4, 0, 0])
+    pen.fill()
+    text(
+      pen,
+      r.x + r.w / 2,
+      r.y + 17,
+      causal ? view.L('인과 있음 (A → B)', 'Causal (A → B)') : view.L('인과 없음 (교란)', 'No link (conf.)'),
+      1,
+      { size: 11.5, weight: 600, align: 'center', color: headCol }
+    )
+
+    // 미니 인과 구조도 (화살표 길이에 충분한 세로 간격 확보)
+    const gy = r.y + (narrow ? 66 : 74)
+    const gxL = r.x + r.w * 0.28
+    const gxR = r.x + r.w * 0.72
+    if (!causal) {
+      const tx = r.x + r.w / 2
+      const ty = r.y + 39
+      text(pen, tx, ty, view.L('온도', 'Temp'), 0.88, { size: 11, weight: 600, align: 'center', color: PLUM })
+      arrow(pen, tx - 8, ty + 5, gxL + 6, gy - 12, rgba(PLUM, 0.75), 1.4)
+      arrow(pen, tx + 8, ty + 5, gxR - 6, gy - 12, rgba(PLUM, 0.75), 1.4)
+      pen.save()
+      pen.setLineDash([3, 3])
+      pen.strokeStyle = rgba(CORAL, 0.65)
+      pen.beginPath()
+      pen.moveTo(gxL + 14, gy)
+      pen.lineTo(gxR - 14, gy)
+      pen.stroke()
+      pen.restore()
+      text(pen, tx, gy + 4, '✕', 1, { size: 12, weight: 600, align: 'center', color: CORAL })
+    } else {
+      arrow(pen, gxL + 15, gy, gxR - 15, gy, rgba(TEAL, 0.95), 2)
+    }
+
+    for (const [cx, lbl, col] of [[gxL, 'A', BLUE], [gxR, 'B', SAGE]]) {
+      dotAt(pen, cx, gy, 11, col, 0.18)
+      pen.strokeStyle = rgba(col, 0.9)
+      pen.lineWidth = 1.3
+      pen.beginPath()
+      pen.arc(cx, gy, 11, 0, Math.PI * 2)
+      pen.stroke()
+      text(pen, cx, gy + 4, lbl, 1, { size: 11, weight: 600, align: 'center', color: col })
+    }
+
+    // 발현 막대 비교
+    const baseY = r.y + r.h - (narrow ? 36 : 44)
+    const maxH = narrow ? 58 : 88
+    const bw = 30
+    pen.strokeStyle = rgba(INK, 0.35)
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.moveTo(r.x + 16, baseY)
+    pen.lineTo(r.x + r.w - 16, baseY)
+    pen.stroke()
+
+    const initA = maxH * 0.82
+    const initB = maxH * 0.8
+    const curA = mix(initA, 4, drop)
+    const curB = causal ? mix(initB, maxH * 0.12, drop) : initB
+
+    pen.save()
+    pen.setLineDash([3, 3])
+    pen.strokeStyle = rgba(INK, 0.3)
+    pen.strokeRect(gxL - bw / 2, baseY - initA, bw, initA)
+    if (causal) pen.strokeRect(gxR - bw / 2, baseY - initB, bw, initB)
+    pen.restore()
+
+    pen.fillStyle = rgba(BLUE, 0.88)
+    pen.beginPath()
+    pen.roundRect(gxL - bw / 2, baseY - curA, bw, curA, [3, 3, 0, 0])
+    pen.fill()
+
+    pen.fillStyle = rgba(SAGE, 0.88)
+    pen.beginPath()
+    pen.roundRect(gxR - bw / 2, baseY - curB, bw, curB, [3, 3, 0, 0])
+    pen.fill()
+
+    if (drop > 0.3) {
+      arrow(pen, gxL, baseY - initA + 6, gxL, baseY - curA - 4, rgba(CORAL, 0.9 * drop), 1.8)
+      if (causal) {
+        arrow(pen, gxR, baseY - initB + 6, gxR, baseY - curB - 4, rgba(TEAL, 0.95 * drop), 1.8)
+      } else {
+        pen.strokeStyle = rgba(SAGE, 0.95 * drop)
+        pen.lineWidth = 2
+        pen.beginPath()
+        pen.moveTo(gxR - bw / 2 - 4, baseY - initB)
+        pen.lineTo(gxR + bw / 2 + 4, baseY - initB)
+        pen.stroke()
+      }
+    }
+
+    text(pen, gxL, baseY + 14, 'A → 0', 1, { size: 11, weight: 600, font: MONO, align: 'center', color: BLUE })
+    text(
+      pen,
+      gxR,
+      baseY + 14,
+      causal ? view.L('B 하락', 'B drops') : view.L('B 유지', 'B stays'),
+      1,
+      { size: 11, weight: 600, align: 'center', color: causal ? TEAL : SAGE }
+    )
+
+    const footY = r.y + r.h - 10
+    text(
+      pen,
+      r.x + r.w / 2,
+      footY,
+      causal ? view.L('A가 B를 조절함', 'A regulates B') : view.L('온도 영향만 존재', 'Temp effect only'),
+      0.4 + 0.6 * drop,
+      { size: 11, weight: 600, align: 'center', color: headCol }
+    )
+
+    pen.restore()
+  }
+
+  function paint(pen, time, view) {
+    const { W, H } = P
+    pen.globalAlpha = 1
+    pen.globalCompositeOperation = 'source-over'
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    drawObs(pen, time, view)
+    drawIntervention(pen, time, view)
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 656] : [722, 476]),
+    setup(view) {
+      setup(view)
+    },
+    paint,
+    caption(time, { L }) {
+      if (time < 12.0) return L('배양 온도가 오르내리면 유전자 A와 유전자 B의 발현량이 함께 변한다. 모의 세포 산점도에서는 두 유전자가 대각선으로 뚜렷한 상관관계를 보인다.', 'As incubator temperature rises and falls, expression of Gene A and Gene B moves together. On the simulated cell scatter plot, the two genes form a clear diagonal correlation.')
+      if (time < 18.0) return L('배양 온도를 37도로 고정하고 CRISPR 분자 가위로 유전자 A를 직접 차단한다. 유전자 하나에 변화를 주어 다른 유전자의 반응을 확인하는 개입 실험이다.', 'Incubator temperature is fixed at 37 C and CRISPR molecular scissors cut Gene A directly. This intervention alters one gene to observe how the other responds.')
+      if (time < 24.0) return L('왼쪽 갈래에서는 유전자 A가 0으로 떨어져도 유전자 B의 발현이 유지된다. 두 유전자의 상관은 배양 온도라는 공통 교란변수 때문에 생긴 현상이다.', 'In the left branch, Gene B stays steady even as Gene A drops to zero. Their earlier correlation came from the shared temperature confounder.')
+      return L('오른쪽 갈래에서는 유전자 A가 차단되자 유전자 B도 함께 낮아진다. 유전자 A가 B를 조절하는 실제 인과관계가 개입 실험으로 확인된다.', 'In the right branch, Gene B drops together with Gene A after the knockout. The intervention confirms that Gene A causally regulates Gene B.')
+    },
+    alt: ({ L }) =>
+      L(
+        '왼쪽 관찰 데이터에서는 배양 온도 변화에 따라 유전자 A와 유전자 B가 함께 오르내리며 점 하나가 세포 하나인 산점도에 대각선 상관이 쌓인다. 오른쪽 CRISPR 개입 실험에서는 온도를 37도로 고정하고 분자 가위로 유전자 A를 0으로 차단해 유전자 B가 유지되는 인과 없음 갈래와 B가 함께 하락하는 인과 있음 갈래를 구분한다.',
+        'In the observational panel on the left, incubator temperature shifts move Gene A and Gene B together, forming a diagonal scatter plot where each dot is one cell. In the CRISPR intervention panel on the right, temperature is held at 37 C and molecular scissors cut Gene A to zero, separating the no-causal-link branch where Gene B stays steady from the causal branch where Gene B drops.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

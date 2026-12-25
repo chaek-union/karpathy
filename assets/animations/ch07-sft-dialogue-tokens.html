@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>베이스 모델 이어쓰기와 SFT 대화 규약</title>
+</head>
+<body>
+<noscript><img src="ch07-sft-dialogue-tokens.png" alt="베이스 모델의 시험 문항 이어쓰기와 지도 미세조정 특수 토큰 대화 규약 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 7장. 대화 데이터와 지도 미세조정(SFT).
+ *
+ * 왼쪽 베이스 모델 문서에 질문을 넣으면 웹 문서 패턴을 따라 시험 문제 목록이 계속 이어진다.
+ * 오른쪽에서는 모범 대화 카드가 들어온 뒤 <system>, <user>, <assistant>, <end> 특수 토큰
+ * 꼬리표가 노란 형광과 함께 차례로 맞물리고, 모델이 핵심 단계를 답한 뒤 <end>에서 멈춘다.
+ * 아래 띠는 말투 형식 훈련과 사실 검증이 별개임을 보여 준다.
+ */
+(() => {
+  const { clamp, mix, phase } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const MONO = "ui-monospace, Menlo, Consolas, 'PyeojinGothic', monospace"
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  // 시각(초)
+  const BASE_Q = [0.6, 2.5]
+  const BASE_L2 = [3.1, 5.1]
+  const BASE_L3 = [5.4, 7.2]
+  const BASE_L4 = [7.5, 9.2]
+  const BASE_END_TAG = 9.5
+  const SFT_CARDS = [10.4, 13.6]
+  const TOK_SYS = 13.8
+  const TOK_USR = 15.6
+  const TOK_AST = 17.4
+  const ANS_START = 18.8
+  const TOK_END = 23.6
+  const BANNER = 25.4
+  const END = 30
+
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 656 : 472
+    if (narrow) {
+      P = {
+        W, H, narrow,
+        left: { x: 14, y: 36, w: 322, h: 196 },
+        right: { x: 14, y: 274, w: 322, h: 300 },
+        banner: { x: 14, y: 588, w: 322, h: 56 },
+        font: view.font,
+      }
+    } else {
+      P = {
+        W, H, narrow,
+        left: { x: 18, y: 40, w: 326, h: 354 },
+        right: { x: 366, y: 40, w: 338, h: 354 },
+        banner: { x: 18, y: 410, w: 686, h: 46 },
+        font: view.font,
+      }
+    }
+  }
+
+  function paper(pen, x, y, w, h, r = 6, blur = 11) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.2)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 3
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.18)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function txt(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${size}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function marker(pen, x, y, w, h, t, alpha = 0.65) {
+    if (t <= 0 || alpha <= 0) return
+    pen.fillStyle = rgba(MARK, alpha)
+    pen.beginPath()
+    pen.roundRect(x, y, Math.max(0, w * t), h, 3)
+    pen.fill()
+  }
+
+  function typedText(pen, x, y, str, t, { size = 12.5, weight = 400, color = INK, font = P.font, cursor = false, highlight = 0 } = {}) {
+    if (t <= 0) return 0
+    pen.font = `${weight} ${size}px ${font}`
+    pen.textAlign = 'left'
+    const fullW = pen.measureText(str).width
+    const shown = Math.max(0, Math.min(str.length, Math.floor(str.length * t + 0.001)))
+    const sub = t >= 1 ? str : str.slice(0, shown)
+    const subW = pen.measureText(sub).width
+    if (highlight > 0 && subW > 0) {
+      marker(pen, x - 3, y - size + 1, subW + 6, size + 4, 1, 0.58 * highlight)
+    }
+    pen.fillStyle = rgba(color, 1)
+    pen.fillText(sub, x, y)
+    if (cursor && t > 0 && t < 1) {
+      pen.fillStyle = rgba(DEEP, 0.95)
+      pen.fillRect(x + subW + 2, y - size + 1, 2, size + 2)
+    }
+    return fullW
+  }
+
+  function tokenTag(pen, x, y, label, hue, come, glow) {
+    if (come <= 0) return 0
+    pen.save()
+    pen.font = `600 11.5px ${MONO}`
+    const tw = pen.measureText(label).width
+    const pw = tw + 14
+    const ph = 21
+    const dx = -16 * (1 - come)
+    const sc = 0.88 + 0.12 * come
+    pen.globalAlpha = come
+    pen.translate(x + dx + pw / 2, y - ph / 2)
+    pen.scale(sc, sc)
+    pen.translate(-pw / 2, -ph / 2)
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.85 * glow)
+      pen.beginPath()
+      pen.roundRect(-4, -4, pw + 8, ph + 8, 7)
+      pen.fill()
+    }
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(0, 0, pw, ph, 5)
+    pen.fill()
+    pen.fillStyle = rgba(hue, 0.14)
+    pen.beginPath()
+    pen.roundRect(0, 0, pw, ph, 5)
+    pen.fill()
+    pen.strokeStyle = rgba(hue, 0.9)
+    pen.lineWidth = 1.3
+    pen.stroke()
+    // 물리적 꼬리표 구멍 장식
+    pen.fillStyle = rgba(hue, 0.9)
+    pen.fillRect(0, 4, 3, ph - 8)
+    pen.textAlign = 'left'
+    pen.fillStyle = rgba(hue, 1)
+    pen.fillText(label, 8, 14.5)
+    pen.restore()
+    return pw
+  }
+
+  function drawBasePanel(pen, time, view) {
+    const { left, narrow } = P
+    const { L } = view
+    const { x, y, w, h } = left
+    const come = phase(time, 0, 0.6)
+    txt(pen, x + 2, y - 11, L('베이스 모델 (단순 이어쓰기)', 'Base model (next-token continuation)'), come, { size: 13, weight: 600, color: INK })
+
+    pen.save()
+    pen.globalAlpha = come
+    paper(pen, x, y + 10 * (1 - come), w, h, 7, 12)
+    // 상단 문서 띠
+    pen.fillStyle = rgba(INK, 0.06)
+    pen.beginPath()
+    pen.roundRect(x, y + 10 * (1 - come), w, 28, [7, 7, 0, 0])
+    pen.fill()
+    const topY = y + 10 * (1 - come)
+    txt(pen, x + 14, topY + 18, L('웹 문서 이어쓰기 창', 'Web-text document stream'), 0.82, { size: 11.5, weight: 600, color: INK })
+
+    // 위쪽 희미한 배경 웹 문서 줄(사전학습 문맥 느낌)
+    if (!narrow) {
+      pen.fillStyle = rgba(INK, 0.12)
+      ;[0.82, 0.64].forEach((r, i) => pen.fillRect(x + 16, topY + 42 + i * 9, (w - 32) * r, 3))
+      pen.strokeStyle = rgba(INK, 0.12)
+      pen.lineWidth = 0.8
+      pen.beginPath()
+      pen.moveTo(x + 16, topY + 66)
+      pen.lineTo(x + w - 16, topY + 66)
+      pen.stroke()
+    }
+
+    const row0 = narrow ? topY + 52 : topY + 96
+    const gap = narrow ? 28 : 42
+
+    // 입력 질문 1번
+    const qT = clamp((time - BASE_Q[0]) / (BASE_Q[1] - BASE_Q[0]))
+    const qFlash = phase(time, BASE_Q[0], BASE_Q[0] + 0.3) * (1 - phase(time, BASE_Q[1] + 0.4, BASE_Q[1] + 1.2))
+    if (qT > 0) {
+      // 입력 배지
+      pen.fillStyle = rgba(BLUE, 0.14)
+      pen.beginPath()
+      pen.roundRect(x + 14, row0 - 16, narrow ? 42 : 46, 20, 4)
+      pen.fill()
+      txt(pen, x + (narrow ? 35 : 37), row0 - 2, L('입력', 'In'), 1, { size: 11, weight: 600, align: 'center', color: BLUE })
+      typedText(
+        pen,
+        x + (narrow ? 64 : 68),
+        row0 - 1,
+        L('1. 세포 호흡이란?', '1. What is cellular respiration?'),
+        qT,
+        { size: narrow ? 12 : 13, weight: 600, color: INK, cursor: true, highlight: qFlash }
+      )
+    }
+
+    // 이어 써지는 시험 문항들
+    const lines = [
+      { t0: BASE_L2[0], t1: BASE_L2[1], text: L('2. 유전자 발현이란?', '2. What is gene expression?') },
+      { t0: BASE_L3[0], t1: BASE_L3[1], text: L('3. DNA 복제란?', '3. What is DNA replication?') },
+      { t0: BASE_L4[0], t1: BASE_L4[1], text: L('4. 효소의 활성 부위는?', '4. What is an enzyme active site?') },
+    ]
+    const showLines = narrow ? lines.slice(0, 2) : lines
+    showLines.forEach((ln, i) => {
+      const t = clamp((time - ln.t0) / (ln.t1 - ln.t0))
+      if (t <= 0) return
+      const ly = row0 + gap * (i + 1)
+      const hi = 1 - phase(time, ln.t1 + 0.1, ln.t1 + 0.9)
+      // 왼쪽에 '이어쓰기' 세로선
+      pen.fillStyle = rgba(CORAL, 0.7)
+      pen.fillRect(x + 16, ly - 13, 3, 16)
+      typedText(pen, x + 28, ly, ln.text, t, {
+        size: narrow ? 12 : 12.5,
+        weight: 400,
+        color: CORAL,
+        cursor: true,
+        highlight: hi,
+      })
+    })
+
+    // 4번 뒤에도 계속 깜박이는 커서(종료 경계 없음)
+    const afterAll = phase(time, narrow ? BASE_L3[1] : BASE_L4[1], (narrow ? BASE_L3[1] : BASE_L4[1]) + 0.3)
+    if (afterAll > 0) {
+      const ly = row0 + gap * (showLines.length + 1)
+      const label = narrow ? L('4. 효소의 활성 부위는...', '4. What is an active site...') : L('5. 엽록체의 기능은...', '5. What do chloroplasts do?...')
+      txt(pen, x + 28, ly, label, 0.45 * afterAll, { size: narrow ? 11.5 : 12, color: CORAL })
+      const blink = Math.sin(6.5 * time) > -0.2 ? 1 : 0.15
+      pen.font = `400 ${narrow ? 11.5 : 12}px ${P.font}`
+      const lw = pen.measureText(label).width
+      pen.fillStyle = rgba(CORAL, 0.85 * blink * afterAll)
+      pen.fillRect(x + 31 + lw, ly - 11, 2, 13)
+    }
+
+    // 하단 상태 띠: 종료 경계 없음
+    const tagCome = phase(time, BASE_END_TAG, BASE_END_TAG + 0.6)
+    if (tagCome > 0) {
+      const by = topY + h - (narrow ? 32 : 42)
+      pen.fillStyle = rgba(CORAL, 0.12 * tagCome)
+      pen.beginPath()
+      pen.roundRect(x + 14, by, w - 28, narrow ? 24 : 28, 5)
+      pen.fill()
+      pen.strokeStyle = rgba(CORAL, 0.55 * tagCome)
+      pen.lineWidth = 1
+      pen.stroke()
+      txt(
+        pen,
+        x + w / 2,
+        by + (narrow ? 16 : 18.5),
+        L('시험 문제 목록만 계속 이어씀 (종료 경계 없음)', 'Keeps extending exam list (no stop boundary)'),
+        tagCome,
+        { size: 11.5, weight: 600, align: 'center', color: CORAL }
+      )
+    }
+    pen.restore()
+  }
+
+  function drawMiniCard(pen, cx, cy, tilt, idx, alpha, glow, view) {
+    if (alpha <= 0) return
+    const cw = 64
+    const ch = 44
+    pen.save()
+    pen.globalAlpha = alpha
+    pen.translate(cx, cy)
+    pen.rotate(tilt)
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.75 * glow)
+      pen.beginPath()
+      pen.roundRect(-cw / 2 - 4, -ch / 2 - 4, cw + 8, ch + 8, 6)
+      pen.fill()
+    }
+    paper(pen, -cw / 2, -ch / 2, cw, ch, 4, 8)
+    pen.fillStyle = rgba(TEAL, 0.9)
+    pen.beginPath()
+    pen.roundRect(-cw / 2, -ch / 2, cw, 12, [4, 4, 0, 0])
+    pen.fill()
+    txt(pen, -cw / 2 + 6, -ch / 2 + 25, 'Q', 0.9, { size: 11, weight: 600, color: BLUE })
+    pen.fillStyle = rgba(INK, 0.35)
+    pen.fillRect(-cw / 2 + 19, -ch / 2 + 19, 36, 3)
+    txt(pen, -cw / 2 + 6, -ch / 2 + 37, 'A', 0.9, { size: 11, weight: 600, color: TEAL })
+    pen.fillStyle = rgba(TEAL, 0.45)
+    pen.fillRect(-cw / 2 + 19, -ch / 2 + 31, 32, 3)
+    pen.restore()
+  }
+
+  function drawSftPanel(pen, time, view) {
+    const { right, left, narrow } = P
+    const { L } = view
+    const { x, y, w, h } = right
+    const panelCome = phase(time, SFT_CARDS[0] - 0.3, SFT_CARDS[0] + 0.5)
+    txt(pen, x + 2, y - 11, L('SFT 어시스턴트 (특수 토큰 규약)', 'SFT assistant (special token protocol)'), Math.max(0.25, panelCome), {
+      size: 13,
+      weight: 600,
+      color: TEAL,
+    })
+
+    // 패널 문서 틀
+    pen.save()
+    pen.globalAlpha = Math.max(0.22, panelCome)
+    paper(pen, x, y, w, h, 7, 12)
+    pen.fillStyle = rgba(TEAL, 0.09)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 28, [7, 7, 0, 0])
+    pen.fill()
+    txt(pen, x + 14, y + 18, L('1차원 대화 토큰 줄', '1D conversation token stream'), 0.92, { size: 11.5, weight: 600, color: TEAL })
+    pen.restore()
+
+    // 모범 대화 카드 3장이 날아와 우측 상단 묶음으로 모임
+    const dockX = x + w - 42
+    const dockY = y + (narrow ? 48 : 54)
+    for (let i = 0; i < 3; i++) {
+      const t0 = SFT_CARDS[0] + i * 0.45
+      const fly = phase(time, t0, t0 + 1.1)
+      const settle = phase(time, t0 + 1.1, t0 + 1.9)
+      if (fly <= 0) continue
+      const sx = narrow ? x + w / 2 + (i - 1) * 55 : left.x + left.w - 20
+      const sy = narrow ? y - 22 : y + 70 + i * 26
+      const mx = x + w * 0.52 + (i - 1) * 18
+      const my = y + (narrow ? 120 : 140)
+      const cx = mix(mix(sx, mx, fly), dockX - i * 4, settle)
+      const cy = mix(mix(sy, my, fly), dockY + i * 3, settle) - 18 * Math.sin(Math.PI * fly)
+      const tilt = mix((i - 1) * 0.14, (i - 1) * 0.04, settle)
+      const glow = phase(time, t0 + 0.5, t0 + 0.9) * (1 - phase(time, t0 + 1.3, t0 + 1.8))
+      drawMiniCard(pen, cx, cy, tilt, i, fly, glow, view)
+    }
+    const deckLabel = phase(time, SFT_CARDS[0] + 1.8, SFT_CARDS[0] + 2.4)
+    if (deckLabel > 0) {
+      txt(pen, dockX, dockY + 38, L('모범 대화', 'Examples'), 0.85 * deckLabel, { size: 11, weight: 600, align: 'center', color: TEAL })
+    }
+
+    if (panelCome <= 0.1) return
+
+    // 세로 연결선(1차원 토큰 시퀀스 레일)
+    const railX = x + 22
+    const ySys = y + (narrow ? 56 : 62)
+    const yUsr = y + (narrow ? 108 : 122)
+    const yAst = y + (narrow ? 160 : 182)
+    const yEnd = y + (narrow ? 260 : 310)
+
+    const railH = mix(0, yEnd - ySys - 10, phase(time, TOK_SYS, TOK_END + 0.5))
+    if (railH > 0) {
+      pen.strokeStyle = rgba(TEAL, 0.28)
+      pen.lineWidth = 2
+      pen.setLineDash([4, 3])
+      pen.beginPath()
+      pen.moveTo(railX, ySys + 4)
+      pen.lineTo(railX, ySys + 4 + railH)
+      pen.stroke()
+      pen.setLineDash([])
+    }
+
+    // 1. <system>
+    const cSys = phase(time, TOK_SYS, TOK_SYS + 0.55)
+    const gSys = phase(time, TOK_SYS, TOK_SYS + 0.25) * (1 - phase(time, TOK_SYS + 0.7, TOK_SYS + 1.3))
+    tokenTag(pen, x + 14, ySys, '<system>', PURPLE, cSys, gSys)
+    const tSys = clamp((time - (TOK_SYS + 0.35)) / 0.9)
+    if (tSys > 0) {
+      typedText(
+        pen,
+        x + 26,
+        ySys + 20,
+        L('생물학 조교처럼 정확히 답하라', 'Explain clearly as a biology tutor'),
+        tSys,
+        { size: narrow ? 11.5 : 12, color: INK, highlight: gSys * 0.8 }
+      )
+    }
+
+    // 2. <user>
+    const cUsr = phase(time, TOK_USR, TOK_USR + 0.55)
+    const gUsr = phase(time, TOK_USR, TOK_USR + 0.25) * (1 - phase(time, TOK_USR + 0.7, TOK_USR + 1.3))
+    tokenTag(pen, x + 14, yUsr, '<user>', BLUE, cUsr, gUsr)
+    const tUsr = clamp((time - (TOK_USR + 0.3)) / 0.8)
+    if (tUsr > 0) {
+      typedText(
+        pen,
+        x + 26,
+        yUsr + 20,
+        L('세포 호흡이란?', 'What is cellular respiration?'),
+        tUsr,
+        { size: narrow ? 12 : 13, weight: 600, color: INK, highlight: gUsr * 0.8 }
+      )
+    }
+
+    // 3. <assistant>
+    const cAst = phase(time, TOK_AST, TOK_AST + 0.55)
+    const gAst = phase(time, TOK_AST, TOK_AST + 0.25) * (1 - phase(time, TOK_AST + 0.8, TOK_AST + 1.5))
+    tokenTag(pen, x + 14, yAst, '<assistant>', TEAL, cAst, gAst)
+
+    const ansLines = narrow
+      ? [
+          L('미토콘드리아에서 포도당을 분해해', 'Cells break down glucose in'),
+          L('ATP를 만드는 과정입니다.', 'mitochondria to make ATP.'),
+          L('해당과정, TCA 회로, 산화적 인산화 순.', 'Glycolysis, TCA cycle, OXPHOS.'),
+        ]
+      : [
+          L('미토콘드리아에서 포도당을 분해해', 'Cells break down glucose in mitochondria'),
+          L('ATP 에너지를 만드는 과정입니다.', 'to generate usable ATP energy.'),
+          L('해당과정, TCA 회로, 산화적 인산화 순입니다.', 'Steps: glycolysis, TCA cycle, OXPHOS.'),
+        ]
+    const ansDur = 1.35
+    const ansGap = narrow ? 19 : 23
+    const boxTop = yAst + 6
+    const boxH = ansLines.length * ansGap + 12
+    if (time >= ANS_START) {
+      const boxAlpha = phase(time, ANS_START, ANS_START + 0.35)
+      pen.fillStyle = rgba(TEAL, 0.06 * boxAlpha)
+      pen.beginPath()
+      pen.roundRect(x + 20, boxTop, w - 34, boxH, 5)
+      pen.fill()
+      pen.fillStyle = rgba(TEAL, 0.8 * boxAlpha)
+      pen.fillRect(x + 20, boxTop + 4, 3, boxH - 8)
+    }
+    ansLines.forEach((line, i) => {
+      const t0 = ANS_START + i * 1.45
+      const t = clamp((time - t0) / ansDur)
+      if (t <= 0) return
+      const hi = 1 - phase(time, t0 + ansDur, t0 + ansDur + 0.7)
+      const isLast = i === ansLines.length - 1
+      typedText(pen, x + 30, boxTop + 18 + i * ansGap, line, t, {
+        size: narrow ? 11.5 : 12,
+        weight: i === 0 ? 600 : 400,
+        color: INK,
+        cursor: !(isLast && time >= TOK_END),
+        highlight: hi,
+      })
+    })
+
+    // 4. <end> 토큰 맞물림 + 생성 종료
+    const cEnd = phase(time, TOK_END, TOK_END + 0.55)
+    const gEnd = phase(time, TOK_END, TOK_END + 0.3) * (1 - phase(time, TOK_END + 1.0, TOK_END + 1.8))
+    if (cEnd > 0) {
+      const endW = tokenTag(pen, x + 14, yEnd, '<end>', CORAL, cEnd, gEnd)
+      // 깔끔한 정지 표시 막대 + 상태 배지
+      const stopX = x + 14 + endW + 10
+      pen.save()
+      pen.globalAlpha = cEnd
+      pen.fillStyle = rgba(GREEN, 0.14)
+      pen.beginPath()
+      pen.roundRect(stopX, yEnd - 21, narrow ? 128 : 148, 21, 5)
+      pen.fill()
+      pen.strokeStyle = rgba(GREEN, 0.6)
+      pen.lineWidth = 1
+      pen.stroke()
+      // 정지 사각형 아이콘
+      pen.fillStyle = rgba(GREEN, 1)
+      pen.fillRect(stopX + 8, yEnd - 15, 8, 8)
+      txt(pen, stopX + 22, yEnd - 6.5, L('응답 완료 후 정지', 'Stops cleanly here'), 1, { size: 11.5, weight: 600, color: GREEN })
+      pen.restore()
+    }
+  }
+
+  function drawBanner(pen, time, view) {
+    const { banner, narrow } = P
+    const { L } = view
+    const come = phase(time, BANNER, BANNER + 0.8)
+    if (come <= 0) return
+    const { x, y, w, h } = banner
+    const dy = 10 * (1 - come)
+    pen.save()
+    pen.globalAlpha = come
+    paper(pen, x, y + dy, w, h, 7, 10)
+    // 왼쪽 경고 띠
+    pen.fillStyle = rgba(CORAL, 0.92)
+    pen.beginPath()
+    pen.roundRect(x, y + dy, 7, h, [7, 0, 0, 7])
+    pen.fill()
+    // 경고 삼각형 아이콘
+    const ix = x + 28
+    const iy = y + dy + h / 2
+    pen.fillStyle = rgba(MARK, 0.95)
+    pen.strokeStyle = rgba(CORAL, 0.95)
+    pen.lineWidth = 1.6
+    pen.beginPath()
+    pen.moveTo(ix, iy - 10)
+    pen.lineTo(ix + 11, iy + 9)
+    pen.lineTo(ix - 11, iy + 9)
+    pen.closePath()
+    pen.fill()
+    pen.stroke()
+    txt(pen, ix, iy + 6, '!', 1, { size: 12, weight: 700, align: 'center', color: INK })
+
+    if (narrow) {
+      txt(pen, x + 48, y + dy + 23, L('말투 형식 훈련 ≠ 사실 검증', 'Tone training ≠ fact verification'), 1, {
+        size: 12.5,
+        weight: 600,
+        color: CORAL,
+      })
+      txt(pen, x + 48, y + dy + 43, L('단정한 답변도 교과서와 원문으로 대조', 'Check fluent replies with primary sources'), 0.9, {
+        size: 11.5,
+        color: INK,
+      })
+    } else {
+      txt(pen, x + 50, y + dy + 28, L('말투 형식 훈련 ≠ 사실 검증', 'Tone training ≠ fact verification'), 1, {
+        size: 13.5,
+        weight: 600,
+        color: CORAL,
+      })
+      txt(pen, x + w - 18, y + dy + 28, L('유창한 어조와 사실 정확성은 별개이므로 원문 대조가 필요하다', 'Fluent tone is separate from truth; verify against sources'), 0.88, {
+        size: 12,
+        align: 'right',
+        color: INK,
+      })
+    }
+    pen.restore()
+  }
+
+  function paint(pen, time, view) {
+    const { W, H } = P
+    pen.globalAlpha = 1
+    pen.globalCompositeOperation = 'source-over'
+    pen.textBaseline = 'alphabetic'
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    drawBasePanel(pen, time, view)
+    drawSftPanel(pen, time, view)
+    drawBanner(pen, time, view)
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 656] : [722, 472]),
+    setup(view) {
+      setup(view)
+    },
+    paint,
+    caption(time, { L }) {
+      if (time < BASE_L2[0]) return L('사전학습을 마친 베이스 모델에 질문 문장을 입력한다.', 'A question enters a pre-trained base model.')
+      if (time < SFT_CARDS[0]) return L('베이스 모델은 웹 문서의 통계 패턴을 따라 다음 시험 문항을 계속 이어 쓴다. 종료 경계가 없어 목록이 길어진다.', 'Following web-text patterns, the base model keeps adding exam questions with no stopping boundary.')
+      if (time < TOK_USR) return L('지도 미세조정 단계에서는 모범 대화 묶음을 학습해 대화 규약과 특수 토큰을 익힌다.', 'Supervised fine-tuning trains on curated dialogues to establish a special-token conversation protocol.')
+      if (time < ANS_START) return L('<system> 역할 설정과 <user> 질문 뒤에 <assistant> 특수 토큰이 맞물리면 답변이 시작된다.', 'Once <system>, <user>, and <assistant> tokens lock in, the assistant starts answering.')
+      if (time < BANNER) return L('모델이 세포 호흡의 핵심 단계를 설명하고 <end> 토큰을 출력하는 순간 생성을 멈춘다.', 'The model explains cellular respiration step by step and halts as soon as it emits <end>.')
+      return L('지도 미세조정은 대화 형식과 종료 경계를 가르치며 사실 정확성은 교과서와 원문으로 따로 확인해야 한다.', 'SFT teaches dialogue format and stopping rules, while factual accuracy must still be checked against sources.')
+    },
+    alt: ({ L }) =>
+      L(
+        '왼쪽 베이스 모델은 세포 호흡이란 질문 뒤에 유전자 발현, DNA 복제 같은 시험 문항을 계속 이어 쓴다. 오른쪽 SFT 어시스턴트는 모범 대화로 학습한 뒤 <system>, <user>, <assistant>, <end> 특수 토큰에 맞춰 세포 호흡을 설명하고 멈춘다. 아래 띠에 말투 형식 훈련과 사실 검증이 다르다는 주의가 표시된다.',
+        'On the left, a base model continues a cellular respiration question with more exam questions. On the right, an SFT assistant uses <system>, <user>, <assistant>, and <end> tokens to answer cleanly and stop. A bottom banner notes that tone training differs from fact verification.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

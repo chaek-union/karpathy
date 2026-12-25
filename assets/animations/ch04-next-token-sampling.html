@@ -1,0 +1,904 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>자기회귀 다음 토큰 예측과 온도 샘플링</title>
+</head>
+<body>
+<noscript><img src="ch04-next-token-sampling.png" alt="입력 토큰이 3층 신경망을 통과해 다음 토큰 확률 막대를 계산하고 온도에 따라 다른 후보가 뽑혀 다시 입력으로 되돌아가는 자기회귀 순환과 DNA 다음 염기 예측" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 4장. 자기회귀 다음 토큰 예측과 온도(T = 0.2 대 T = 1.0) 샘플링, DNA 다음 염기 예측.
+ *
+ * 문장 토큰 세 개가 3층 신경망을 통과해 다음 후보 네 개의 확률 막대를 계산한다.
+ * T = 0.2에서는 활성화(78%)에 확률이 쏠려 뽑힌 뒤 문장 끝에 붙어 다시 신경망으로 들어간다.
+ * T = 1.0에서는 막대가 평탄해져(42%, 26%, 19%, 13%) 억제가 뽑히며 전개가 갈라진다.
+ * 하단에는 DNA 서열 A T G C C 뒤에 다음 염기 A가 예측되는 같은 원리를 함께 그린다.
+ */
+(() => {
+  const { clamp, mix, phase, flash, seeded } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const JADE = [58, 142, 128]
+  const PLUM = [150, 112, 168]
+  const BASE = { A: [58, 142, 128], C: [92, 126, 178], G: [214, 150, 20], T: [214, 106, 84] }
+  const MONO = 'ui-monospace, Menlo, Consolas, monospace'
+  const rgba = ([r, g, b], a = 1) => `rgba(${r},${g},${b},${a})`
+
+  const INPUT_KO = ['암세포', '증식', '신호가']
+  const INPUT_EN = ['tumor', 'growth', 'signal']
+  const CAND_R1_KO = ['활성화', '억제', '증가', '변화']
+  const CAND_R1_EN = ['activate', 'inhibit', 'increase', 'change']
+  const CAND_R2_LOW_KO = ['경로', '단백질', '반응', '유전자']
+  const CAND_R2_LOW_EN = ['pathway', 'protein', 'response', 'gene']
+  const CAND_R2_HIGH_KO = ['인자', '단백질', '신호', '효과']
+  const CAND_R2_HIGH_EN = ['factor', 'protein', 'signal', 'effect']
+
+  // T = 1.0 기준 분포에서 소프트맥스 온도 변환으로 T = 0.2 분포를 계산한다.
+  const BASE_P = [0.42, 0.26, 0.19, 0.13]
+  const LOGITS = BASE_P.map((p) => Math.log(p))
+  function softmaxT(effT) {
+    const raw = LOGITS.map((z) => Math.exp(z / effT))
+    const sum = raw.reduce((a, b) => a + b, 0)
+    return raw.map((v) => v / sum)
+  }
+  const P_LOW = softmaxT(0.295) // [0.779, 0.153, 0.053, 0.015] -> 합 100%
+  const P_HIGH = BASE_P         // [0.42, 0.26, 0.19, 0.13]
+  const P_R2_LOW = [0.64, 0.20, 0.10, 0.06]
+  const P_R2_HIGH = [0.39, 0.27, 0.20, 0.14]
+
+  // 반올림 백분율 합이 정확히 100이 되도록 최대 잉여법 적용
+  function pctSum100(probs) {
+    const sum = probs.reduce((a, b) => a + b, 0)
+    if (sum < 0.02) return probs.map(() => 0)
+    const scaled = probs.map((p) => p * 100)
+    const floors = scaled.map((v) => Math.floor(v))
+    let rem = Math.round(sum * 100) - floors.reduce((a, b) => a + b, 0)
+    const order = scaled.map((v, i) => ({ i, frac: v - floors[i] })).sort((a, b) => b.frac - a.frac)
+    for (let k = 0; k < rem; k++) floors[order[k].i] += 1
+    return floors
+  }
+
+  const DNA_IN = ['A', 'T', 'G', 'C', 'C']
+  const DNA_OUT = 'A'
+  const DNA_BARS = [
+    { b: 'A', p: 0.68 },
+    { b: 'G', p: 0.15 },
+    { b: 'T', p: 0.11 },
+    { b: 'C', p: 0.06 },
+  ]
+
+  // 3층 신경망 고정 가중치(시드 결정론)
+  const LAYERS = [4, 5, 4]
+  const rand = seeded(42)
+  const EDGES = []
+  for (let l = 0; l < 2; l++) {
+    for (let i = 0; i < LAYERS[l]; i++) {
+      for (let j = 0; j < LAYERS[l + 1]; j++) {
+        EDGES.push({ l, i, j, w: 0.25 + 0.75 * rand(), strong: rand() > 0.55 })
+      }
+    }
+  }
+
+  const END = 30
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    if (narrow) {
+      const W = 350
+      const H = 656
+      const main = { x: 10, y: 10, w: 330, h: 492 }
+      const dna = { x: 10, y: 512, w: 330, h: 134 }
+      const nnX = [74, 175, 276]
+      const nnCy = 205
+      const nnGap = 18
+      const nodes = LAYERS.map((n, l) =>
+        Array.from({ length: n }, (_, i) => [nnX[l], nnCy + (i - (n - 1) / 2) * nnGap])
+      )
+      P = { W, H, narrow, font: view.font, main, dna, nodes }
+    } else {
+      const W = 722
+      const H = 468
+      const main = { x: 14, y: 12, w: 694, h: 326 }
+      const dna = { x: 14, y: 348, w: 694, h: 108 }
+      const nnX = [278, 348, 418]
+      const nnCy = 160
+      const nnGap = 35
+      const nodes = LAYERS.map((n, l) =>
+        Array.from({ length: n }, (_, i) => [nnX[l], nnCy + (i - (n - 1) / 2) * nnGap])
+      )
+      P = { W, H, narrow, font: view.font, main, dna, nodes }
+    }
+  }
+
+  function paper(pen, x, y, w, h, r = 6, blur = 10) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.18)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.14)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function text(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0.01) return
+    pen.font = `${weight} ${size}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function chip(pen, x, y, w, h, label, { fill = '#f4f7f7', border = rgba(INK, 0.26), color = INK, glow = 0, size = 11.5, alpha = 1 } = {}) {
+    if (alpha <= 0.01) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    if (glow > 0.01) {
+      pen.fillStyle = rgba(MARK, 0.72 * glow)
+      pen.beginPath()
+      pen.roundRect(x - 3.5, y - 3.5, w + 7, h + 7, 7)
+      pen.fill()
+    }
+    pen.fillStyle = fill
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 5)
+    pen.fill()
+    pen.strokeStyle = border
+    pen.lineWidth = glow > 0.2 ? 1.5 : 1
+    pen.stroke()
+    text(pen, x + w / 2, y + h / 2 + size * 0.36, label, 1, { size, weight: 600, align: 'center', color })
+    pen.restore()
+  }
+
+  function baseTile(pen, cx, cy, sz, letter, { alpha = 1, glow = 0 } = {}) {
+    if (alpha <= 0.01) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    if (glow > 0.01) {
+      pen.fillStyle = rgba(MARK, 0.8 * glow)
+      pen.beginPath()
+      pen.roundRect(cx - sz / 2 - 4, cy - sz / 2 - 4, sz + 8, sz + 8, 6)
+      pen.fill()
+    }
+    pen.fillStyle = rgba(BASE[letter], 1)
+    pen.beginPath()
+    pen.roundRect(cx - sz / 2, cy - sz / 2, sz, sz, 4)
+    pen.fill()
+    text(pen, cx, cy + 5, letter, 1, { size: sz >= 30 ? 15 : 13, weight: 700, align: 'center', color: [255, 255, 255], font: MONO })
+    pen.restore()
+  }
+
+  function bezierPt(a, c, b, t) {
+    const u = 1 - t
+    return [u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]]
+  }
+
+  function arrowHead(pen, x, y, angle, size, color) {
+    pen.save()
+    pen.translate(x, y)
+    pen.rotate(angle)
+    pen.fillStyle = color
+    pen.beginPath()
+    pen.moveTo(0, 0)
+    pen.lineTo(-size, -size * 0.56)
+    pen.lineTo(-size * 0.72, 0)
+    pen.lineTo(-size, size * 0.56)
+    pen.closePath()
+    pen.fill()
+    pen.restore()
+  }
+
+  function drawNetwork(pen, time, wavePhase, accent, active, view) {
+    const { nodes, narrow } = P
+    const r = narrow ? 5.2 : 7.5
+    // 연결선
+    for (const e of EDGES) {
+      const a = nodes[e.l][e.i]
+      const b = nodes[e.l + 1][e.j]
+      const segStart = e.l * 0.45
+      const segT = clamp((wavePhase - segStart) / 0.52)
+      const pulse = active > 0 && segT > 0 && segT < 1 ? Math.sin(Math.PI * segT) : 0
+      pen.strokeStyle = pulse > 0.05 ? rgba(accent, 0.25 + 0.65 * pulse * e.w) : rgba(INK, 0.1 + 0.14 * e.w)
+      pen.lineWidth = (0.7 + 1.4 * e.w) * (1 + 0.7 * pulse)
+      pen.beginPath()
+      pen.moveTo(a[0], a[1])
+      pen.lineTo(b[0], b[1])
+      pen.stroke()
+
+      if (pulse > 0.15 && e.strong) {
+        const px = mix(a[0], b[0], segT)
+        const py = mix(a[1], b[1], segT)
+        pen.fillStyle = rgba(MARK, 0.9 * pulse)
+        pen.beginPath()
+        pen.arc(px, py, narrow ? 2.4 : 3.2, 0, Math.PI * 2)
+        pen.fill()
+      }
+    }
+    // 노드
+    nodes.forEach((layer, l) => {
+      const litAt = l * 0.42
+      const glow = active > 0 ? Math.exp(-(((wavePhase - litAt) / 0.28) ** 2)) : 0
+      layer.forEach(([x, y], idx) => {
+        if (glow > 0.08) {
+          pen.fillStyle = rgba(MARK, 0.65 * glow)
+          pen.beginPath()
+          pen.arc(x, y, r + 4.5 * glow, 0, Math.PI * 2)
+          pen.fill()
+        }
+        pen.fillStyle = glow > 0.2 ? rgba(accent, 0.85) : '#fff'
+        pen.strokeStyle = rgba(glow > 0.2 ? accent : TEAL, 0.85)
+        pen.lineWidth = 1.6
+        pen.beginPath()
+        pen.arc(x, y, r, 0, Math.PI * 2)
+        pen.fill()
+        pen.stroke()
+      })
+    })
+    // 층 이름표
+    const ly = narrow ? 264 : 258
+    const names = [view.L('입력층', 'Input'), view.L('은닉층', 'Hidden'), view.L('출력층', 'Output')]
+    nodes.forEach((layer, l) => {
+      text(pen, layer[0][0], ly, names[l], 0.78, { size: 11, weight: 600, align: 'center' })
+    })
+  }
+
+  function paint(pen, time, view) {
+    const { W, H, narrow, main, dna, nodes } = P
+    const L = view.L
+    pen.globalAlpha = 1
+    pen.globalCompositeOperation = 'source-over'
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    paper(pen, main.x, main.y, main.w, main.h, 8, 12)
+    paper(pen, dna.x, dna.y, dna.w, dna.h, 8, 12)
+
+    const inToks = view.lang === 'en' ? INPUT_EN : INPUT_KO
+    const r1Cands = view.lang === 'en' ? CAND_R1_EN : CAND_R1_KO
+    const r2LowCands = view.lang === 'en' ? CAND_R2_LOW_EN : CAND_R2_LOW_KO
+    const r2HighCands = view.lang === 'en' ? CAND_R2_HIGH_EN : CAND_R2_HIGH_KO
+
+    // 구간별 상태 계산
+    // 0.0 ~ 4.2: 입력 토큰 진입 + 신경망 1차 순전파 (T = 0.2)
+    // 4.2 ~ 9.8: T = 0.2 확률 막대(78%) 상승, 활성화 선택 + 자기회귀 귀환
+    // 9.8 ~ 14.5: 4개 토큰 재진입 -> 2차 순전파 -> 경로 선택 (T = 0.2 완료)
+    // 14.5 ~ 21.8: 입력 초기화, 온도 T = 0.2 -> 1.0 이동, 막대 평탄화(42/26/19/13%), 억제 선택 + 귀환
+    // 21.8 ~ 26.2: T = 1.0 2차 순전파 -> 인자 선택 + DNA 예측 진행
+    // 26.2 ~ 30.0: 최종 비교 상태 (T = 0.2 대 T = 1.0 나란히 비교 + DNA 완성)
+    const isFinal = time >= 26.0
+    const finalBlend = phase(time, 26.0, 27.2)
+
+    // 신경망 전파 파동 계산
+    let wavePhase = -1
+    let waveAccent = TEAL
+    let waveActive = 0
+    if (time >= 1.2 && time < 4.5) {
+      wavePhase = phase(time, 1.2, 4.0) * 1.15
+      waveAccent = TEAL
+      waveActive = 1
+    } else if (time >= 8.8 && time < 12.2) {
+      wavePhase = phase(time, 8.8, 11.4) * 1.15
+      waveAccent = TEAL
+      waveActive = 1
+    } else if (time >= 15.2 && time < 17.8) {
+      wavePhase = phase(time, 15.2, 17.5) * 1.15
+      waveAccent = CORAL
+      waveActive = 1
+    } else if (time >= 22.0 && time < 24.4) {
+      wavePhase = phase(time, 22.0, 24.1) * 1.15
+      waveAccent = CORAL
+      waveActive = 1
+    } else if (time >= 26.2) {
+      wavePhase = 0.55
+      waveAccent = TEAL
+      waveActive = 0.35
+    }
+
+    // 현재 온도 슬라이더 위치 (0 = T=0.2, 1 = T=1.0)
+    const tempSlide = phase(time, 15.4, 17.6)
+    const inHighBranch = time >= 14.8 && time < 26.0
+
+    // 현재 표시할 후보와 확률 계산
+    let curCands = r1Cands
+    let curProbs = [0, 0, 0, 0]
+    let barColor = TEAL
+    let selectedIdx = -1
+    let selectGlow = 0
+
+    if (time < 9.2) {
+      const grow = phase(time, 3.0, 5.2)
+      curProbs = P_LOW.map((p) => p * grow)
+      barColor = TEAL
+      if (time >= 5.6) {
+        selectedIdx = 0
+        selectGlow = phase(time, 5.6, 6.2) * (1 - phase(time, 8.6, 9.1))
+      }
+    } else if (time < 14.8) {
+      curCands = r2LowCands
+      const grow = phase(time, 9.4, 11.4)
+      curProbs = P_R2_LOW.map((p) => p * grow)
+      barColor = TEAL
+      if (time >= 11.8) {
+        selectedIdx = 0
+        selectGlow = phase(time, 11.8, 12.4) * (1 - phase(time, 14.0, 14.7))
+      }
+    } else if (time < 22.0) {
+      curCands = r1Cands
+      const effT = mix(0.295, 1.0, tempSlide)
+      const smoothP = softmaxT(effT)
+      const appear = phase(time, 14.8, 15.5)
+      curProbs = smoothP.map((p) => p * appear)
+      barColor = tempSlide > 0.45 ? CORAL : TEAL
+      if (time >= 18.2) {
+        selectedIdx = 1 // 억제
+        selectGlow = phase(time, 18.2, 18.8) * (1 - phase(time, 21.2, 21.9))
+      }
+    } else if (time < 26.0) {
+      curCands = r2HighCands
+      const grow = phase(time, 22.8, 24.2)
+      curProbs = P_R2_HIGH.map((p) => p * grow)
+      barColor = CORAL
+      if (time >= 24.3) {
+        selectedIdx = 0 // 인자
+        selectGlow = phase(time, 24.3, 24.8) * (1 - phase(time, 25.5, 26.0))
+      }
+    } else {
+      curCands = r1Cands
+      curProbs = P_LOW
+    }
+
+    // ---- 메인 카드 헤더 ----
+    if (narrow) {
+      text(pen, main.x + 14, main.y + 22, L('자기회귀 다음 토큰 예측', 'Autoregressive next-token prediction'), 1, { size: 13, weight: 600, color: TEAL })
+    } else {
+      text(pen, 132, 34, L('입력 토큰과 문장 전개', 'Input tokens and paths'), 0.92, { size: 12.5, weight: 600, align: 'center', color: TEAL })
+      text(pen, 348, 34, L('3층 신경망', '3-layer network'), 0.92, { size: 12.5, weight: 600, align: 'center', color: TEAL })
+      text(pen, 578, 34, L('다음 토큰 확률분포', 'Next-token probabilities'), 0.92, { size: 12.5, weight: 600, align: 'center', color: TEAL })
+    }
+
+    // ---- 입력 영역 및 두 온도 경로 요약 ----
+    const lowTok1Done = phase(time, 8.2, 8.8)
+    const lowTok2Done = phase(time, 13.5, 14.1)
+    const highTok1Done = phase(time, 20.6, 21.2)
+    const highTok2Done = phase(time, 25.0, 25.6)
+
+    if (!narrow) {
+      // 상단 활성 입력 트레이
+      pen.fillStyle = '#f5f8f8'
+      pen.strokeStyle = rgba(inHighBranch ? CORAL : TEAL, 0.35)
+      pen.lineWidth = 1.2
+      pen.beginPath()
+      pen.roundRect(28, 48, 208, 92, 6)
+      pen.fill()
+      pen.stroke()
+
+      text(pen, 38, 65, L('현재 입력 문맥', 'Current context'), 0.72, { size: 11, weight: 600, color: inHighBranch ? CORAL : TEAL })
+      const chipW = view.lang === 'en' ? 58 : 58
+      const startX = 37
+      const tokAppear = [phase(time, 0.2, 0.7), phase(time, 0.5, 1.0), phase(time, 0.8, 1.3)]
+      inToks.forEach((t, i) => {
+        const pulse = waveActive > 0 && wavePhase < 0.35 ? (1 - wavePhase / 0.35) * 0.5 : 0
+        chip(pen, startX + i * 64, 73, chipW, 25, t, {
+          fill: '#fff',
+          border: rgba(TEAL, 0.45),
+          glow: pulse,
+          size: 11.5,
+          alpha: tokAppear[i],
+        })
+      })
+
+      // 2번째 줄: 자기회귀로 덧붙은 토큰 표시
+      if (!isFinal) {
+        if (!inHighBranch && lowTok1Done > 0) {
+          chip(pen, startX, 105, 62, 25, r1Cands[0], {
+            fill: rgba(TEAL, 0.12),
+            border: rgba(TEAL, 0.8),
+            color: TEAL,
+            glow: flash(time, 8.3, 1.1) + (time >= 9.6 && time < 10.6 ? 0.5 : 0),
+            size: 11.5,
+            alpha: lowTok1Done,
+          })
+          if (lowTok2Done > 0) {
+            chip(pen, startX + 68, 105, 62, 25, r2LowCands[0], {
+              fill: rgba(TEAL, 0.12),
+              border: rgba(TEAL, 0.7),
+              color: TEAL,
+              glow: flash(time, 13.6, 1.0),
+              size: 11.5,
+              alpha: lowTok2Done,
+            })
+          }
+        } else if (inHighBranch && highTok1Done > 0) {
+          chip(pen, startX, 105, 62, 25, r1Cands[1], {
+            fill: rgba(CORAL, 0.12),
+            border: rgba(CORAL, 0.85),
+            color: CORAL,
+            glow: flash(time, 20.7, 1.1) + (time >= 22.0 && time < 23.0 ? 0.5 : 0),
+            size: 11.5,
+            alpha: highTok1Done,
+          })
+          if (highTok2Done > 0) {
+            chip(pen, startX + 68, 105, 62, 25, r2HighCands[0], {
+              fill: rgba(CORAL, 0.12),
+              border: rgba(CORAL, 0.7),
+              color: CORAL,
+              glow: flash(time, 25.1, 1.0),
+              size: 11.5,
+              alpha: highTok2Done,
+            })
+          }
+        } else {
+          // 빈 예측 칸
+          pen.save()
+          pen.setLineDash([4, 3])
+          pen.strokeStyle = rgba(INK, 0.35)
+          pen.lineWidth = 1.1
+          pen.beginPath()
+          pen.roundRect(startX, 105, 62, 25, 5)
+          pen.stroke()
+          pen.restore()
+          text(pen, startX + 31, 121.5, '?', 0.65, { size: 12, weight: 600, align: 'center' })
+        }
+      } else {
+        // 최종 프레임에서는 다음 예측 슬롯을 안내
+        chip(pen, startX, 105, 62, 25, r1Cands[0], { fill: rgba(TEAL, 0.12), border: rgba(TEAL, 0.8), color: TEAL, size: 11.5, alpha: 1 })
+        text(pen, startX + 74, 121, L('또는', 'or'), 0.65, { size: 11, weight: 600, align: 'center' })
+        chip(pen, startX + 88, 105, 62, 25, r1Cands[1], { fill: rgba(CORAL, 0.12), border: rgba(CORAL, 0.8), color: CORAL, size: 11.5, alpha: 1 })
+      }
+
+      // 입력 -> 신경망 입력 화살표
+      pen.strokeStyle = rgba(INK, 0.35)
+      pen.lineWidth = 1.6
+      pen.beginPath()
+      pen.moveTo(238, 148)
+      pen.lineTo(264, 148)
+      pen.stroke()
+      arrowHead(pen, 266, 148, 0, 7, rgba(INK, 0.5))
+
+      // 하단 두 온도 결과 비교 카드 (T = 0.2, T = 1.0)
+      const drawBranchBox = (y, badge, desc, accent, tok1, tok2, showAlpha) => {
+        if (showAlpha <= 0.01) return
+        pen.save()
+        pen.globalAlpha = showAlpha
+        pen.fillStyle = rgba(accent, 0.06)
+        pen.strokeStyle = rgba(accent, 0.42)
+        pen.lineWidth = 1.1
+        pen.beginPath()
+        pen.roundRect(28, y, 208, 74, 6)
+        pen.fill()
+        pen.stroke()
+        // 온도 배지
+        pen.fillStyle = rgba(accent, 1)
+        pen.beginPath()
+        pen.roundRect(36, y + 8, 52, 19, 9.5)
+        pen.fill()
+        text(pen, 62, y + 21.5, badge, 1, { size: 11, weight: 700, align: 'center', color: [255, 255, 255] })
+        text(pen, 96, y + 21.5, desc, 0.85, { size: 11, weight: 600, color: accent })
+        // 전개 문장
+        text(pen, 38, y + 44, inToks.join(' '), 0.72, { size: 11, weight: 400 })
+        if (tok1) {
+          chip(pen, 38, y + 49, 58, 20, tok1, { fill: '#fff', border: rgba(accent, 0.8), color: accent, size: 11 })
+        }
+        if (tok2) {
+          text(pen, 105, y + 63, '→', 0.65, { size: 11.5, weight: 600, align: 'center', color: accent })
+          chip(pen, 114, y + 49, 58, 20, tok2, { fill: '#fff', border: rgba(accent, 0.6), color: accent, size: 11 })
+        }
+        pen.restore()
+      }
+      drawBranchBox(156, 'T = 0.2', L('확률 집중', 'Sharp peak'), TEAL, lowTok1Done > 0.5 ? r1Cands[0] : '', lowTok2Done > 0.5 ? r2LowCands[0] : '', phase(time, 5.5, 6.2))
+      drawBranchBox(242, 'T = 1.0', L('분포 평탄', 'Flat spread'), CORAL, highTok1Done > 0.5 ? r1Cands[1] : '', highTok2Done > 0.5 ? r2HighCands[0] : '', phase(time, 16.5, 17.5))
+    } else {
+      // 좁은 화면 상단 입력 영역
+      pen.fillStyle = '#f5f8f8'
+      pen.strokeStyle = rgba(inHighBranch ? CORAL : TEAL, 0.32)
+      pen.lineWidth = 1
+      pen.beginPath()
+      pen.roundRect(22, 38, 306, 44, 6)
+      pen.fill()
+      pen.stroke()
+      const startX = 30
+      inToks.forEach((t, i) => {
+        chip(pen, startX + i * 68, 48, 62, 24, t, { fill: '#fff', border: rgba(TEAL, 0.45), size: 11.5 })
+      })
+      const activeApp = isFinal ? r1Cands[0] : inHighBranch ? (highTok1Done > 0.4 ? r1Cands[1] : '?') : lowTok1Done > 0.4 ? r1Cands[0] : '?'
+      const activeAcc = inHighBranch ? CORAL : TEAL
+      chip(pen, startX + 204, 48, 86, 24, activeApp, {
+        fill: activeApp === '?' ? '#fff' : rgba(activeAcc, 0.14),
+        border: rgba(activeAcc, activeApp === '?' ? 0.35 : 0.85),
+        color: activeApp === '?' ? INK : activeAcc,
+        size: 11.5,
+      })
+      // 좁은 화면 경로 요약 줄 2개
+      const drawMiniPath = (y, badge, accent, t1, t2, a) => {
+        if (a <= 0.01) return
+        pen.save()
+        pen.globalAlpha = a
+        pen.fillStyle = rgba(accent, 0.07)
+        pen.strokeStyle = rgba(accent, 0.38)
+        pen.lineWidth = 1
+        pen.beginPath()
+        pen.roundRect(22, y, 306, 28, 5)
+        pen.fill()
+        pen.stroke()
+        pen.fillStyle = rgba(accent, 1)
+        pen.beginPath()
+        pen.roundRect(28, y + 5, 48, 18, 9)
+        pen.fill()
+        text(pen, 52, y + 18, badge, 1, { size: 11, weight: 700, align: 'center', color: [255, 255, 255] })
+        const seqStr = `${inToks.join(' ')} → ${t1 || '?'}${t2 ? ' → ' + t2 : ''}`
+        text(pen, 84, y + 18.5, seqStr, 0.92, { size: 11, weight: 600, color: INK })
+        pen.restore()
+      }
+      drawMiniPath(90, 'T = 0.2', TEAL, lowTok1Done > 0.5 ? r1Cands[0] : '', lowTok2Done > 0.5 ? r2LowCands[0] : '', phase(time, 5.5, 6.2))
+      drawMiniPath(124, 'T = 1.0', CORAL, highTok1Done > 0.5 ? r1Cands[1] : '', highTok2Done > 0.5 ? r2HighCands[0] : '', phase(time, 16.5, 17.5))
+    }
+
+    // ---- 3층 신경망 ----
+    drawNetwork(pen, time, wavePhase, waveAccent, waveActive, view)
+
+    // 신경망 -> 확률 영역 연결 화살표 (넓은 배치)
+    if (!narrow) {
+      pen.strokeStyle = rgba(INK, 0.35)
+      pen.lineWidth = 1.6
+      pen.beginPath()
+      pen.moveTo(432, 160)
+      pen.lineTo(456, 160)
+      pen.stroke()
+      arrowHead(pen, 458, 160, 0, 7, rgba(INK, 0.5))
+    }
+
+    // ---- 자기회귀 귀환 호(loop) ----
+    const loopVisible = phase(time, 6.3, 7.2)
+    if (loopVisible > 0.01) {
+      const loopColor = inHighBranch ? CORAL : TEAL
+      if (!narrow) {
+        const a = [470, 290]
+        const c = [348, 316]
+        const b = [242, 290]
+        pen.save()
+        pen.strokeStyle = rgba(loopColor, 0.65 * loopVisible)
+        pen.lineWidth = 2
+        pen.setLineDash([5, 4])
+        pen.beginPath()
+        pen.moveTo(a[0], a[1])
+        pen.quadraticCurveTo(c[0], c[1], b[0], b[1])
+        pen.stroke()
+        pen.setLineDash([])
+        arrowHead(pen, b[0] - 2, b[1] - 1, Math.PI + 0.35, 8, rgba(loopColor, 0.85 * loopVisible))
+        text(pen, 356, 324, L('자기회귀 순환', 'Autoregressive loop'), 0.85 * loopVisible, { size: 11, weight: 600, align: 'center', color: loopColor })
+        pen.restore()
+      } else {
+        const a = [280, 275]
+        const c = [175, 292]
+        const b = [70, 275]
+        pen.save()
+        pen.strokeStyle = rgba(loopColor, 0.65 * loopVisible)
+        pen.lineWidth = 1.8
+        pen.setLineDash([4, 3])
+        pen.beginPath()
+        pen.moveTo(a[0], a[1])
+        pen.quadraticCurveTo(c[0], c[1], b[0], b[1])
+        pen.stroke()
+        pen.setLineDash([])
+        arrowHead(pen, b[0] - 2, b[1] - 1, Math.PI + 0.25, 7, rgba(loopColor, 0.85 * loopVisible))
+        text(pen, 175, 303, L('자기회귀 순환', 'Autoregressive loop'), 0.86 * loopVisible, { size: 11, weight: 600, align: 'center', color: loopColor })
+        pen.restore()
+      }
+    }
+
+    // ---- 오른쪽(또는 하단) 온도 조절 + 확률 막대 ----
+    const px = narrow ? 22 : 464
+    const py = narrow ? 314 : 48
+    const pw = narrow ? 306 : 230
+    const ph = narrow ? 176 : 276
+
+    pen.fillStyle = '#f8fafa'
+    pen.strokeStyle = rgba(INK, 0.14)
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.roundRect(px, py, pw, ph, 6)
+    pen.fill()
+    pen.stroke()
+
+    // 온도 게이지 바
+    const gx0 = px + (narrow ? 68 : 54)
+    const gx1 = px + pw - (narrow ? 68 : 54)
+    const gy = py + (narrow ? 19 : 24)
+    text(pen, gx0 - 8, gy + 4, 'T = 0.2', isFinal ? 1 : mix(1, 0.45, tempSlide), { size: 11, weight: 700, align: 'right', color: TEAL })
+    text(pen, gx1 + 8, gy + 4, 'T = 1.0', isFinal ? 1 : mix(0.45, 1, tempSlide), { size: 11, weight: 700, align: 'left', color: CORAL })
+    pen.strokeStyle = rgba(INK, 0.2)
+    pen.lineWidth = 4
+    pen.lineCap = 'round'
+    pen.beginPath()
+    pen.moveTo(gx0, gy)
+    pen.lineTo(gx1, gy)
+    pen.stroke()
+    pen.lineCap = 'butt'
+
+    if (isFinal) {
+      // 최종 프레임: 양쪽 끝 점 모두 표시
+      for (const [kx, kc] of [[gx0, TEAL], [gx1, CORAL]]) {
+        pen.fillStyle = rgba(kc, 1)
+        pen.beginPath()
+        pen.arc(kx, gy, 5.5, 0, Math.PI * 2)
+        pen.fill()
+      }
+    } else {
+      const knobX = mix(gx0, gx1, tempSlide)
+      const kc = tempSlide > 0.45 ? CORAL : TEAL
+      pen.fillStyle = rgba(MARK, 0.65 * (flash(time, 15.6, 1.8) + 0.15))
+      pen.beginPath()
+      pen.arc(knobX, gy, 10, 0, Math.PI * 2)
+      pen.fill()
+      pen.fillStyle = rgba(kc, 1)
+      pen.beginPath()
+      pen.arc(knobX, gy, 5.5, 0, Math.PI * 2)
+      pen.fill()
+    }
+
+    // 후보 확률 막대 4개
+    const rowStart = py + (narrow ? 48 : 66)
+    const rowStep = narrow ? 32 : 48
+    const labelX = px + (narrow ? 60 : 62)
+    const barX = px + (narrow ? 68 : 70)
+    const barMaxW = narrow ? 186 : 114
+
+    if (!isFinal) {
+      const curPcts = pctSum100(curProbs)
+      curCands.forEach((cand, i) => {
+        const y = rowStart + i * rowStep
+        const p = curProbs[i]
+        const bw = barMaxW * p
+        const isSel = i === selectedIdx && selectGlow > 0.01
+
+        if (isSel) {
+          pen.fillStyle = rgba(MARK, 0.48 * selectGlow)
+          pen.beginPath()
+          pen.roundRect(px + 6, y - 14, pw - 12, narrow ? 26 : 32, 5)
+          pen.fill()
+        }
+        text(pen, labelX, y + 4, cand, 0.92, { size: 11.5, weight: isSel ? 700 : 600, align: 'right', color: isSel ? barColor : INK })
+        // 트랙
+        pen.fillStyle = 'rgba(38,56,58,0.08)'
+        pen.beginPath()
+        pen.roundRect(barX, y - 8, barMaxW, 16, 3)
+        pen.fill()
+        // 채움 막대
+        if (bw > 0.5) {
+          pen.fillStyle = rgba(barColor, isSel ? 1 : 0.72)
+          pen.beginPath()
+          pen.roundRect(barX, y - 8, bw, 16, 3)
+          pen.fill()
+        }
+        if (p > 0.005) {
+          text(pen, barX + barMaxW + 7, y + 4, `${curPcts[i]}%`, 0.9, { size: 11.5, weight: isSel ? 700 : 600, color: isSel ? barColor : INK })
+        }
+      })
+    } else {
+      // 최종 프레임: T = 0.2 (청록)와 T = 1.0 (코랄) 쌍 막대 나란히 비교
+      const bh = narrow ? 9.5 : 12
+      const gap = narrow ? 2.5 : 3.5
+      const lowPcts = pctSum100(P_LOW)
+      const highPcts = pctSum100(P_HIGH)
+      r1Cands.forEach((cand, i) => {
+        const y = rowStart + i * rowStep
+        const pL = P_LOW[i]
+        const pH = P_HIGH[i]
+        if (i === 0 || i === 1) {
+          pen.fillStyle = rgba(MARK, 0.28 * finalBlend)
+          pen.beginPath()
+          pen.roundRect(px + 6, y - bh - 4, pw - 12, bh * 2 + gap + 8, 5)
+          pen.fill()
+        }
+        text(pen, labelX, y + 3, cand, 0.95, { size: 11.5, weight: i < 2 ? 700 : 600, align: 'right', color: i === 0 ? TEAL : i === 1 ? CORAL : INK })
+        // 위 막대 (T = 0.2)
+        const yTop = y - bh - gap / 2
+        pen.fillStyle = 'rgba(38,56,58,0.08)'
+        pen.fillRect(barX, yTop, barMaxW, bh)
+        pen.fillStyle = rgba(TEAL, i === 0 ? 1 : 0.65)
+        pen.beginPath()
+        pen.roundRect(barX, yTop, barMaxW * pL, bh, 2)
+        pen.fill()
+        text(pen, barX + barMaxW + 6, yTop + bh - 1, `${lowPcts[i]}%`, 0.95, { size: 11, weight: i === 0 ? 700 : 600, color: TEAL })
+
+        // 아래 막대 (T = 1.0)
+        const yBot = y + gap / 2
+        pen.fillStyle = 'rgba(38,56,58,0.08)'
+        pen.fillRect(barX, yBot, barMaxW, bh)
+        pen.fillStyle = rgba(CORAL, i === 1 ? 1 : 0.65)
+        pen.beginPath()
+        pen.roundRect(barX, yBot, barMaxW * pH, bh, 2)
+        pen.fill()
+        text(pen, barX + barMaxW + 6, yBot + bh - 1, `${highPcts[i]}%`, 0.95, { size: 11, weight: i === 1 ? 700 : 600, color: CORAL })
+      })
+      // 범례
+      if (!narrow) {
+        const ly = py + ph - 14
+        pen.fillStyle = rgba(TEAL, 1)
+        pen.fillRect(px + 18, ly - 8, 9, 8)
+        text(pen, px + 31, ly, L('T=0.2 (활성화)', 'T=0.2 (activate)'), 0.9, { size: 11, weight: 600, color: TEAL })
+        pen.fillStyle = rgba(CORAL, 1)
+        pen.fillRect(px + 128, ly - 8, 9, 8)
+        text(pen, px + 141, ly, L('T=1.0 (억제)', 'T=1.0 (inhibit)'), 0.9, { size: 11, weight: 600, color: CORAL })
+      }
+    }
+
+    // ---- 선택된 토큰이 확률 막대에서 입력창으로 날아가는 자기회귀 이동 ----
+    const flyToken = (fromT, toT, fromPt, ctrlPt, toPt, label, accent) => {
+      const f = clamp((time - fromT) / (toT - fromT))
+      if (f <= 0 || f >= 1) return
+      const e = phase(f, 0, 1)
+      const [fx, fy] = bezierPt(fromPt, ctrlPt, toPt, e)
+      chip(pen, fx - 31, fy - 12, 62, 24, label, {
+        fill: '#fff',
+        border: rgba(accent, 0.95),
+        color: accent,
+        glow: 0.9,
+        size: 11.5,
+      })
+    }
+    if (!narrow) {
+      flyToken(6.4, 8.3, [540, 114], [350, 308], [68, 117], r1Cands[0], TEAL)
+      flyToken(19.0, 20.8, [540, 162], [350, 308], [68, 117], r1Cands[1], CORAL)
+    } else {
+      flyToken(6.4, 8.3, [150, 362], [312, 220], [276, 60], r1Cands[0], TEAL)
+      flyToken(19.0, 20.8, [150, 394], [312, 220], [276, 60], r1Cands[1], CORAL)
+    }
+
+    // ---- 하단 DNA 다음 염기 예측 카드 ----
+    const dnaScan = phase(time, 22.8, 25.4)
+    const dnaBarGrow = phase(time, 24.4, 26.2)
+    const dnaPicked = phase(time, 25.8, 26.8)
+
+    if (!narrow) {
+      text(pen, dna.x + 18, dna.y + 26, L('DNA 다음 염기 예측 (같은 원리)', 'DNA next-base prediction (same rule)'), 0.95, { size: 12.5, weight: 600, color: TEAL })
+      const baseY = dna.y + 66
+      const baseStartX = dna.x + 38
+      DNA_IN.forEach((b, i) => {
+        const cx = baseStartX + i * 38
+        const scanAt = (i + 0.5) / DNA_IN.length
+        const glow = time >= 22.8 && time < 26.2 ? Math.exp(-(((dnaScan - scanAt) / 0.14) ** 2)) : 0
+        baseTile(pen, cx, baseY, 30, b, { glow })
+      })
+      // 화살표와 작은 신경망 연결
+      const arrX0 = baseStartX + 5 * 38 - 14
+      const arrX1 = arrX0 + 52
+      pen.strokeStyle = rgba(TEAL, 0.65)
+      pen.lineWidth = 2
+      pen.beginPath()
+      pen.moveTo(arrX0, baseY)
+      pen.lineTo(arrX1, baseY)
+      pen.stroke()
+      arrowHead(pen, arrX1 + 2, baseY, 0, 8, rgba(TEAL, 0.85))
+
+      // 예측된 다음 염기 A
+      const outX = arrX1 + 30
+      if (dnaPicked < 0.05) {
+        pen.save()
+        pen.setLineDash([4, 3])
+        pen.strokeStyle = rgba(INK, 0.4)
+        pen.lineWidth = 1.4
+        pen.beginPath()
+        pen.roundRect(outX - 16, baseY - 16, 32, 32, 5)
+        pen.stroke()
+        pen.restore()
+        text(pen, outX, baseY + 5, '?', 0.65, { size: 14, weight: 700, align: 'center' })
+      } else {
+        baseTile(pen, outX, baseY, 32, DNA_OUT, { alpha: dnaPicked, glow: flash(time, 25.9, 1.5) + (isFinal ? 0.5 : 0) })
+      }
+
+      // 오른쪽 DNA 4염기 확률 막대
+      const chartX = 428
+      const baseLineY = dna.y + 82
+      const maxH = 52
+      text(pen, chartX - 10, dna.y + 26, L('다음 염기 확률', 'Next-base prob.'), 0.8, { size: 11.5, weight: 600, color: INK })
+      DNA_BARS.forEach((item, i) => {
+        const bx = chartX + i * 64
+        const h = maxH * item.p * Math.max(0.15, dnaBarGrow)
+        const isTop = i === 0 && dnaPicked > 0.3
+        if (isTop) {
+          pen.fillStyle = rgba(MARK, 0.42)
+          pen.beginPath()
+          pen.roundRect(bx - 16, dna.y + 30, 46, 71, 5)
+          pen.fill()
+        }
+        pen.fillStyle = rgba(BASE[item.b], isTop ? 1 : 0.78)
+        pen.beginPath()
+        pen.roundRect(bx - 5, baseLineY - h, 24, h, 3)
+        pen.fill()
+        text(pen, bx + 7, baseLineY + 15, item.b, 0.95, { size: 12, weight: 700, align: 'center', color: BASE[item.b], font: MONO })
+        if (dnaBarGrow > 0.2) {
+          text(pen, bx + 7, baseLineY - h - 5, `${Math.round(item.p * 100)}%`, 0.9 * dnaBarGrow, { size: 11, weight: isTop ? 700 : 600, align: 'center', color: isTop ? JADE : INK })
+        }
+      })
+    } else {
+      text(pen, dna.x + 14, dna.y + 22, L('DNA 다음 염기 예측', 'DNA next-base prediction'), 0.95, { size: 12.5, weight: 600, color: TEAL })
+      const baseY = dna.y + 54
+      const startX = dna.x + 34
+      DNA_IN.forEach((b, i) => {
+        const cx = startX + i * 34
+        const scanAt = (i + 0.5) / DNA_IN.length
+        const glow = time >= 22.8 && time < 26.2 ? Math.exp(-(((dnaScan - scanAt) / 0.14) ** 2)) : 0
+        baseTile(pen, cx, baseY, 26, b, { glow })
+      })
+      const ax0 = startX + 5 * 34 - 12
+      const ax1 = ax0 + 36
+      pen.strokeStyle = rgba(TEAL, 0.65)
+      pen.lineWidth = 1.8
+      pen.beginPath()
+      pen.moveTo(ax0, baseY)
+      pen.lineTo(ax1, baseY)
+      pen.stroke()
+      arrowHead(pen, ax1 + 2, baseY, 0, 7, rgba(TEAL, 0.85))
+      const outX = ax1 + 24
+      if (dnaPicked < 0.05) {
+        pen.save()
+        pen.setLineDash([3, 3])
+        pen.strokeStyle = rgba(INK, 0.4)
+        pen.beginPath()
+        pen.roundRect(outX - 13, baseY - 13, 26, 26, 4)
+        pen.stroke()
+        pen.restore()
+        text(pen, outX, baseY + 4.5, '?', 0.65, { size: 13, weight: 700, align: 'center' })
+      } else {
+        baseTile(pen, outX, baseY, 27, DNA_OUT, { alpha: dnaPicked, glow: flash(time, 25.9, 1.5) + (isFinal ? 0.5 : 0) })
+      }
+      // 좁은 화면 하단 4염기 확률 스트립
+      const barY = dna.y + 92
+      DNA_BARS.forEach((item, i) => {
+        const bx = dna.x + 18 + i * 76
+        const bw = 64
+        const fillW = bw * item.p * Math.max(0.18, dnaBarGrow)
+        const isTop = i === 0 && dnaPicked > 0.3
+        if (isTop) {
+          pen.fillStyle = rgba(MARK, 0.35)
+          pen.beginPath()
+          pen.roundRect(bx - 4, barY - 12, bw + 8, 36, 4)
+          pen.fill()
+        }
+        text(pen, bx, barY + 1, `${item.b} ${dnaBarGrow > 0.2 ? Math.round(item.p * 100) + '%' : ''}`, 0.92, { size: 11, weight: 700, color: BASE[item.b], font: MONO })
+        pen.fillStyle = 'rgba(38,56,58,0.1)'
+        pen.fillRect(bx, barY + 7, bw, 8)
+        pen.fillStyle = rgba(BASE[item.b], isTop ? 1 : 0.8)
+        pen.fillRect(bx, barY + 7, fillW, 8)
+      })
+    }
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 656] : [722, 468]),
+    setup(view) {
+      setup(view)
+    },
+    paint,
+    caption(time, { L }) {
+      if (time < 4.5) return L('입력 토큰 세 개가 신경망의 세 층을 통과하며 다음 후보 네 개의 확률을 계산한다.', 'Three input tokens pass through three neural layers to compute probabilities for four next-token candidates.')
+      if (time < 10.2) return L('온도가 T = 0.2로 낮으면 확률이 활성화 78%에 몰린다. 뽑힌 토큰은 입력 문장 끝에 붙어 다시 신경망으로 들어간다.', 'At a low temperature of T = 0.2, probability concentrates on activate at 78%. The chosen token attaches to the end of the input and enters the network again.')
+      if (time < 14.8) return L('한 칸 길어진 문장이 신경망을 다시 통과하면서 다음 단계 확률표가 새로 계산된다.', 'The extended sequence passes through the network again, recomputing the next-step probability table.')
+      if (time < 22.5) return L('온도를 T = 1.0으로 올리면 막대가 42%, 26%, 19%, 13%로 평탄해진다. 이때 억제 같은 다른 후보가 뽑혀 문장 전개가 갈라진다.', 'Raising temperature to T = 1.0 flattens the bars to 42%, 26%, 19%, and 13%. Another candidate such as inhibit can be sampled, sending the text down a different path.')
+      return L('DNA 서열 모델도 같은 원리로 앞선 염기 A, T, G, C, C 뒤에 올 다음 염기 확률을 계산해 A를 이어 붙인다.', 'DNA sequence models apply the same rule, predicting probabilities after bases A, T, G, C, and C to append A.')
+    },
+    alt: ({ L }) =>
+      L(
+        '암세포 증식 신호가 세 토큰이 3층 신경망을 통과해 다음 후보 확률을 계산한다. 온도 T = 0.2에서는 활성화 78%가 뽑혀 입력 끝에 붙고 T = 1.0에서는 42%, 26%, 19%, 13%로 평탄해져 억제가 뽑힌다. 아래에는 DNA 염기 A T G C C 뒤에 A가 예측되는 과정이 이어진다.',
+        'Three tokens pass through a 3-layer neural network to compute next-token probabilities. At T = 0.2, activate (78%) is sampled and loops back; at T = 1.0, bars flatten (42%, 26%, 19%, 13%) and inhibit is chosen. Below, DNA bases A T G C C predict A by the same rule.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

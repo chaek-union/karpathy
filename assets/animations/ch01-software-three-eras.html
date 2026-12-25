@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>생명과학 데이터를 다루는 소프트웨어 1.0, 2.0, 3.0</title>
+</head>
+<body>
+<noscript><img src="ch01-software-three-eras.png" alt="생명과학 유전자 발현 표와 현미경 세포 사진이 소프트웨어 1.0 규칙 코드, 2.0 신경망 층, 3.0 AI 에이전트 협업 흐름을 차례로 통과하는 그림" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 1장. 소프트웨어 1.0, 2.0, 3.0의 차이.
+ *
+ * 1.0에서는 유전자 발현 CSV 표의 각 행이 파이썬 코드의 if 조건 줄(노란 형광)을 통과하며
+ * 결정론적으로 위/아래로 분류된다. 2.0에서는 현미경 세포 이미지가 신경망 층(입력-은닉-출력)을
+ * 지나며 생존, 분열, 사멸 상태로 분류된다(로봇 없음). 3.0에서는 가운데 AI 에이전트가 자연어
+ * 요청을 받아 왼쪽 코드 편집기와 오른쪽 신경망을 차례로 호출해 분석 보고서 문서를 완성한다.
+ */
+(() => {
+  const { clamp, mix, phase } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const SAGE = [58, 142, 128]
+  const PLUM = [150, 112, 168]
+  const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const lit = (time, from, to) => phase(time, from, from + 0.28) * (1 - phase(time, to, to + 0.45))
+
+  const END = 30
+
+  // 1.0 유전자 발현 모의 데이터 (기준값 > 2.0 -> 3종 평균 2.9, 이하 3종 평균 1.1)
+  const GENES = [
+    { name: 'TP53', val: 3.4, high: true, at: 1.6 },
+    { name: 'GAPDH', val: 1.1, high: false, at: 2.7 },
+    { name: 'MYC', val: 2.8, high: true, at: 3.8 },
+    { name: 'ACTB', val: 0.9, high: false, at: 4.9 },
+    { name: 'CDK2', val: 2.5, high: true, at: 6.0 },
+    { name: 'B2M', val: 1.4, high: false, at: 7.1 },
+  ]
+
+  // 2.0 현미경 세포 샘플 (0: 생존 2, 1: 분열 2, 2: 사멸 1)
+  const CELLS = [
+    { kind: 0, at: 9.6 },
+    { kind: 1, at: 11.1 },
+    { kind: 2, at: 12.6 },
+    { kind: 0, at: 14.1 },
+    { kind: 1, at: 15.6 },
+  ]
+  const STATE_COLOR = [SAGE, PLUM, CORAL]
+
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 656 : 476
+
+    const p1 = narrow ? { x: 10, y: 10, w: 330, h: 186 } : { x: 14, y: 12, w: 340, h: 208 }
+    const p2 = narrow ? { x: 10, y: 204, w: 330, h: 184 } : { x: 368, y: 12, w: 340, h: 208 }
+    const p3 = narrow ? { x: 10, y: 396, w: 330, h: 250 } : { x: 14, y: 230, w: 694, h: 234 }
+
+    // 1.0 내부 배치
+    const csv = narrow
+      ? { x: p1.x + 8, y: p1.y + 34, w: 94, h: 142 }
+      : { x: p1.x + 12, y: p1.y + 36, w: 98, h: 160 }
+    const code = narrow
+      ? { x: p1.x + 110, y: p1.y + 34, w: 122, h: 142 }
+      : { x: p1.x + 122, y: p1.y + 36, w: 124, h: 160 }
+    const out1 = narrow
+      ? { x: p1.x + 240, y: p1.y + 34, w: 82, h: 142 }
+      : { x: p1.x + 256, y: p1.y + 36, w: 72, h: 160 }
+
+    // 2.0 내부 배치
+    const slide = narrow
+      ? { x: p2.x + 8, y: p2.y + 34, w: 74, h: 140 }
+      : { x: p2.x + 12, y: p2.y + 36, w: 80, h: 160 }
+    const net = narrow
+      ? { x: p2.x + 90, y: p2.y + 34, w: 148, h: 140 }
+      : { x: p2.x + 104, y: p2.y + 36, w: 142, h: 160 }
+    const out2 = narrow
+      ? { x: p2.x + 246, y: p2.y + 34, w: 76, h: 140 }
+      : { x: p2.x + 256, y: p2.y + 36, w: 72, h: 160 }
+
+    // 신경망 노드 좌표 (입력 3, 은닉 4, 은닉 4, 출력 3)
+    const layers = [3, 4, 4, 3].map((count, li) => {
+      const lx = net.x + 18 + ((net.w - 36) * li) / 3
+      const nodes = []
+      for (let i = 0; i < count; i++) {
+        const ly = net.y + 28 + ((net.h - 48) * (i + 0.5)) / count
+        nodes.push([lx, ly])
+      }
+      return nodes
+    })
+
+    // 3.0 내부 배치 (로봇 라벨과 보고서 사이에 여유 확보)
+    const ed3 = narrow
+      ? { x: p3.x + 8, y: p3.y + 64, w: 102, h: 86 }
+      : { x: p3.x + 14, y: p3.y + 46, w: 184, h: 174 }
+    const nn3 = narrow
+      ? { x: p3.x + 220, y: p3.y + 64, w: 102, h: 86 }
+      : { x: p3.x + 496, y: p3.y + 46, w: 184, h: 174 }
+    const agent = narrow ? [p3.x + 165, p3.y + 98] : [p3.x + 347, p3.y + 78]
+    const bubblePos = narrow ? [p3.x + 165, p3.y + 42] : [p3.x + 347, p3.y + 26]
+    const report = narrow
+      ? { x: p3.x + 16, y: p3.y + 164, w: 298, h: 78 }
+      : { x: p3.x + 216, y: p3.y + 138, w: 262, h: 82 }
+
+    // 3.0 오른쪽 미니 신경망 노드
+    const miniLayers = [3, 4, 3].map((count, li) => {
+      const lx = nn3.x + (narrow ? 18 : 28) + ((nn3.w - (narrow ? 36 : 56)) * li) / 2
+      const top = nn3.y + (narrow ? 28 : 42)
+      const span = nn3.h - (narrow ? 40 : 78)
+      return Array.from({ length: count }, (_, i) => [lx, top + (span * (i + 0.5)) / count])
+    })
+
+    P = { W, H, narrow, font: view.font, p1, p2, p3, csv, code, out1, slide, net, out2, layers, ed3, nn3, agent, bubblePos, report, miniLayers }
+  }
+
+  /* ---- 기본 도형 ---- */
+
+  function text(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0) return
+    const sz = Math.max(11, size)
+    pen.font = `${weight} ${sz}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function panel(pen, r, title, badge, active) {
+    pen.save()
+    pen.fillStyle = 'rgba(255,255,255,0.52)'
+    pen.beginPath()
+    pen.roundRect(r.x, r.y, r.w, r.h, 12)
+    pen.fill()
+    pen.strokeStyle = active > 0.05 ? rgba(TEAL, 0.35 + 0.45 * active) : rgba(INK, 0.14)
+    pen.lineWidth = active > 0.05 ? 1.5 : 1
+    pen.stroke()
+    pen.restore()
+
+    pen.fillStyle = rgba(TEAL, 0.92)
+    pen.beginPath()
+    pen.roundRect(r.x + 10, r.y + 8, 34, 19, 9.5)
+    pen.fill()
+    text(pen, r.x + 27, r.y + 21.5, badge, 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
+    text(pen, r.x + 51, r.y + 22, title, 1, { size: 12.5, weight: 600 })
+  }
+
+  function paper(pen, x, y, w, h, r = 4, blur = 8) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.18)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 2
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.18)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function dotAt(pen, x, y, r, color, alpha = 1) {
+    pen.fillStyle = rgba(color, alpha)
+    pen.beginPath()
+    pen.arc(x, y, r, 0, Math.PI * 2)
+    pen.fill()
+  }
+
+  function way(a, b, bend, t) {
+    const c = [(a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend]
+    return [0, 1].map((i) => (1 - t) ** 2 * a[i] + 2 * t * (1 - t) * c[i] + t * t * b[i])
+  }
+
+  function spark(pen, a, b, bend, t, color = DEEP) {
+    if (t <= 0 || t >= 1) return
+    const e = phase(t, 0, 1)
+    for (let i = 0; i < 6; i++) {
+      const at = e - 0.045 * i
+      if (at < 0) break
+      const [x, y] = way(a, b, bend, at)
+      dotAt(pen, x, y, 4 - 0.5 * i, color, 0.92 - 0.14 * i)
+    }
+  }
+
+  /* ---- 현미경 세포 그림 ---- */
+
+  function drawCell(pen, cx, cy, r, kind, alpha = 1, glow = 0) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    if (glow > 0) {
+      pen.fillStyle = rgba(MARK, 0.72 * glow)
+      pen.beginPath()
+      pen.roundRect(cx - r - 3, cy - r - 3, 2 * r + 6, 2 * r + 6, 5)
+      pen.fill()
+    }
+    pen.fillStyle = '#f3f7f7'
+    pen.strokeStyle = rgba(STATE_COLOR[kind], 0.55)
+    pen.lineWidth = 1.1
+    pen.beginPath()
+    pen.roundRect(cx - r, cy - r, 2 * r, 2 * r, 4)
+    pen.fill()
+    pen.stroke()
+
+    if (kind === 0) {
+      pen.fillStyle = rgba(SAGE, 0.24)
+      pen.strokeStyle = rgba(SAGE, 0.95)
+      pen.lineWidth = 1.2
+      pen.beginPath()
+      pen.ellipse(cx, cy, r * 0.68, r * 0.56, -0.2, 0, Math.PI * 2)
+      pen.fill()
+      pen.stroke()
+      dotAt(pen, cx - 1, cy, r * 0.26, SAGE, 0.9)
+    } else if (kind === 1) {
+      pen.fillStyle = rgba(PLUM, 0.22)
+      pen.strokeStyle = rgba(PLUM, 0.95)
+      pen.lineWidth = 1.2
+      pen.beginPath()
+      pen.ellipse(cx - r * 0.28, cy, r * 0.42, r * 0.44, 0, 0, Math.PI * 2)
+      pen.ellipse(cx + r * 0.28, cy, r * 0.42, r * 0.44, 0, 0, Math.PI * 2)
+      pen.fill()
+      pen.stroke()
+      dotAt(pen, cx - r * 0.3, cy, r * 0.16, PLUM, 0.95)
+      dotAt(pen, cx + r * 0.3, cy, r * 0.16, PLUM, 0.95)
+    } else {
+      pen.fillStyle = rgba(CORAL, 0.32)
+      pen.strokeStyle = rgba(CORAL, 0.95)
+      pen.lineWidth = 1.1
+      const pts = [[-0.28, -0.18, 0.26], [0.24, -0.2, 0.22], [0.04, 0.25, 0.28], [-0.32, 0.24, 0.16]]
+      for (const [dx, dy, sr] of pts) {
+        pen.beginPath()
+        pen.arc(cx + dx * r, cy + dy * r, sr * r, 0, Math.PI * 2)
+        pen.fill()
+        pen.stroke()
+      }
+    }
+    pen.restore()
+  }
+
+  /* ---- AI 에이전트 로봇 (karpathy-wiki.html 동일 모양) ---- */
+
+  function robot(pen, x, y, sc, time, busy, view, alpha = 1) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(x, y + 1.4 * Math.sin(1.7 * time))
+    pen.scale(sc, sc)
+    if (busy > 0) {
+      pen.fillStyle = rgba(MARK, 0.42 * busy)
+      pen.beginPath()
+      pen.arc(0, 0, 39 + 2 * Math.sin(5 * time), 0, Math.PI * 2)
+      pen.fill()
+    }
+    pen.strokeStyle = rgba(TEAL, 1)
+    pen.lineWidth = 2
+    pen.beginPath()
+    pen.moveTo(0, -20)
+    pen.lineTo(0, -27)
+    pen.stroke()
+    dotAt(pen, 0, -29, 3, TEAL)
+    pen.fillStyle = rgba(TEAL, 1)
+    pen.beginPath()
+    pen.roundRect(-25, -20, 50, 38, 10)
+    pen.fill()
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(-19, -13, 38, 22, 7)
+    pen.fill()
+    const blink = Math.sin(time * 1.9) > 0.985 ? 0.15 : 1
+    pen.fillStyle = rgba(INK, 1)
+    for (const ex of [-8, 8]) {
+      pen.beginPath()
+      pen.ellipse(ex, -2, 2.7, 3.6 * blink, 0, 0, Math.PI * 2)
+      pen.fill()
+    }
+    pen.restore()
+    text(pen, x, y + 29 * sc + 12, view.L('AI 에이전트', 'AI agent'), 0.95 * alpha, { size: 11.5, weight: 600, align: 'center' })
+  }
+
+  /* ---- 1.0 소프트웨어 패널 ---- */
+
+  function drawEra1(pen, time, view) {
+    const { p1, csv, code, out1, narrow } = P
+    const active = lit(time, 0.8, 8.8)
+    panel(pen, p1, view.L('소프트웨어 1.0 (규칙 코드)', 'Software 1.0 (Rule code)'), '1.0', active)
+
+    // CSV 표 문서
+    paper(pen, csv.x, csv.y, csv.w, csv.h, 4)
+    text(pen, csv.x + 7, csv.y + 15, 'expr.csv', 0.95, { size: 11, weight: 600, font: MONO, color: TEAL })
+    pen.fillStyle = rgba(INK, 0.08)
+    pen.fillRect(csv.x + 4, csv.y + 20, csv.w - 8, 15)
+    text(pen, csv.x + 8, csv.y + 31, view.L('유전자', 'Gene'), 0.85, { size: 11, weight: 600 })
+    text(pen, csv.x + csv.w - 7, csv.y + 31, view.L('값', 'Val'), 0.85, { size: 11, weight: 600, align: 'right' })
+
+    const rowH = narrow ? 16.5 : 19.5
+    const rowY0 = csv.y + 39
+    GENES.forEach((g, i) => {
+      const y = rowY0 + i * rowH
+      const reading = lit(time, g.at - 0.15, g.at + 0.35)
+      if (reading > 0) {
+        pen.fillStyle = rgba(MARK, 0.72 * reading)
+        pen.fillRect(csv.x + 4, y - 1, csv.w - 8, rowH - 1)
+      }
+      pen.strokeStyle = rgba(INK, 0.09)
+      pen.lineWidth = 0.6
+      pen.beginPath()
+      pen.moveTo(csv.x + 5, y + rowH - 2)
+      pen.lineTo(csv.x + csv.w - 5, y + rowH - 2)
+      pen.stroke()
+      const done = phase(time, g.at + 0.5, g.at + 0.9)
+      const col = done > 0.5 ? (g.high ? CORAL : BLUE) : INK
+      text(pen, csv.x + 7, y + 12, g.name, 0.92, { size: 11, weight: 600, font: MONO, color: col })
+      text(pen, csv.x + csv.w - 7, y + 12, g.val.toFixed(1), 0.88, { size: 11, font: MONO, align: 'right', color: col })
+    })
+
+    // 파이썬 코드 문서 (filter.py)
+    paper(pen, code.x, code.y, code.w, code.h, 4)
+    text(pen, code.x + 8, code.y + 15, 'filter.py', 0.95, { size: 11, weight: 600, font: MONO, color: TEAL })
+    pen.strokeStyle = rgba(INK, 0.12)
+    pen.beginPath()
+    pen.moveTo(code.x + 5, code.y + 21)
+    pen.lineTo(code.x + code.w - 5, code.y + 21)
+    pen.stroke()
+
+    let condGlow = 0
+    let activeGene = null
+    for (const g of GENES) {
+      const c = lit(time, g.at + 0.22, g.at + 0.75)
+      if (c > condGlow) {
+        condGlow = c
+        activeGene = g
+      }
+    }
+    const finalCue = 0.45 * phase(time, 28, 29.5)
+    const ifGlow = Math.max(condGlow, finalCue)
+
+    const lineY = (n) => code.y + (narrow ? 36 : 40) + n * (narrow ? 16.5 : 19)
+    if (ifGlow > 0) {
+      pen.fillStyle = rgba(MARK, 0.85 * ifGlow)
+      pen.beginPath()
+      pen.roundRect(code.x + 5, lineY(1) - 11.5, code.w - 10, 16, 3)
+      pen.fill()
+    }
+    const lines = [
+      'for g in csv:',
+      view.L(' if 발현 > 2.0:', ' if expr > 2.0:'),
+      '  up.add(g)',
+      ' else:',
+      '  low.add(g)',
+    ]
+    lines.forEach((ln, i) => {
+      text(pen, code.x + 8, lineY(i), ln, i === 1 ? 1 : 0.86, {
+        size: 11,
+        weight: i === 1 ? 600 : 400,
+        font: MONO,
+        color: i === 1 ? INK : i === 2 ? CORAL : i === 4 ? BLUE : INK,
+      })
+    })
+    // 하단 판정 배지 (low.add(g) 아래로 충분한 간격 확보)
+    if (activeGene && condGlow > 0.18) {
+      const res = activeGene.high ? `${activeGene.name} > 2.0` : `${activeGene.name} <= 2.0`
+      const py = code.y + code.h - 22
+      pen.fillStyle = rgba(activeGene.high ? CORAL : BLUE, 0.92 * condGlow)
+      pen.beginPath()
+      pen.roundRect(code.x + 8, py, code.w - 16, 17, 8.5)
+      pen.fill()
+      text(pen, code.x + code.w / 2, py + 12.2, res, condGlow, { size: 11, weight: 600, font: MONO, align: 'center', color: [255, 255, 255] })
+    }
+
+    // 출력 분류 상자 (위: > 2.0, 아래: <= 2.0)
+    const boxH = (out1.h - 8) / 2
+    const topBox = { x: out1.x, y: out1.y, w: out1.w, h: boxH }
+    const botBox = { x: out1.x, y: out1.y + boxH + 8, w: out1.w, h: boxH }
+
+    for (const [box, label, col] of [
+      [topBox, '> 2.0', CORAL],
+      [botBox, '<= 2.0', BLUE],
+    ]) {
+      paper(pen, box.x, box.y, box.w, box.h, 4, 5)
+      pen.fillStyle = rgba(col, 0.14)
+      pen.beginPath()
+      pen.roundRect(box.x + 1, box.y + 1, box.w - 2, 18, [3, 3, 0, 0])
+      pen.fill()
+      text(pen, box.x + box.w / 2, box.y + 14, label, 1, { size: 11, weight: 600, font: MONO, align: 'center', color: col })
+    }
+
+    // 분류 완료 유전자 + if 줄을 가리지 않고 카드 하단 판정 영역을 경유해 이동하는 행 칩
+    let hiIdx = 0
+    let loIdx = 0
+    GENES.forEach((g, i) => {
+      const slot = g.high ? hiIdx++ : loIdx++
+      const targetBox = g.high ? topBox : botBox
+      const tx = targetBox.x + targetBox.w / 2
+      const ty = targetBox.y + 28 + slot * (narrow ? 14.5 : 16.5)
+      const sx = csv.x + csv.w - 14
+      const sy = rowY0 + i * rowH + 8
+      // 코드 카드 오른쪽 가장자리(조건 판정 출구)를 거쳐 if 문장을 가리지 않음
+      const mx = code.x + code.w - 4
+      const my = g.high ? topBox.y + topBox.h * 0.55 : botBox.y + botBox.h * 0.45
+
+      const t1 = phase(time, g.at, g.at + 0.45)
+      const t2 = phase(time, g.at + 0.55, g.at + 1.15)
+      const col = g.high ? CORAL : BLUE
+
+      if (t2 >= 1) {
+        text(pen, tx, ty + 3, g.name, 1, { size: 11, weight: 600, font: MONO, align: 'center', color: col })
+      } else if (t1 > 0 && t2 === 0) {
+        // CSV 행에서 filter.py 왼쪽 경계로 이동하는 작은 스파크
+        spark(pen, [sx, sy], [code.x + 2, lineY(1) - 4], 0.08, t1, DEEP)
+      } else if (t2 > 0) {
+        const cx = mix(mx, tx, t2)
+        const cy = mix(my, ty, t2) - 8 * Math.sin(Math.PI * t2)
+        pen.save()
+        pen.fillStyle = rgba(col, 0.94)
+        pen.beginPath()
+        pen.roundRect(cx - 25, cy - 8.5, 50, 17, 8.5)
+        pen.fill()
+        text(pen, cx, cy + 3.5, g.name, 1, { size: 11, weight: 600, font: MONO, align: 'center', color: [255, 255, 255] })
+        pen.restore()
+      }
+    })
+  }
+
+  /* ---- 2.0 소프트웨어 패널 (로봇 없음, 신경망 층) ---- */
+
+  function drawEra2(pen, time, view) {
+    const { p2, slide, net, out2, layers, narrow } = P
+    const active = lit(time, 9.0, 17.6)
+    panel(pen, p2, view.L('소프트웨어 2.0 (신경망)', 'Software 2.0 (Neural net)'), '2.0', active)
+
+    paper(pen, slide.x, slide.y, slide.w, slide.h, 4)
+    text(pen, slide.x + slide.w / 2, slide.y + 15, view.L('세포 사진', 'Cell imgs'), 0.95, { size: 11, weight: 600, align: 'center', color: TEAL })
+
+    const cellR = narrow ? 10 : 11.5
+    const cellPos = (i) => [slide.x + slide.w / 2, slide.y + 33 + i * (narrow ? 22.5 : 26)]
+
+    let curCell = null
+    let curProg = -1
+    for (const c of CELLS) {
+      const p = (time - c.at) / 1.45
+      if (p >= 0 && p <= 1) {
+        curCell = c
+        curProg = p
+      }
+    }
+
+    CELLS.forEach((c, i) => {
+      const [cx, cy] = cellPos(i)
+      const g = lit(time, c.at - 0.15, c.at + 0.35)
+      drawCell(pen, cx, cy, cellR, c.kind, 1, g)
+    })
+
+    // 신경망 카드 (로봇 없음)
+    paper(pen, net.x, net.y, net.w, net.h, 4)
+    text(pen, net.x + net.w / 2, net.y + 15, view.L('신경망 층', 'Network layers'), 0.92, { size: 11, weight: 600, align: 'center', color: TEAL })
+
+    const wave = curCell ? curProg * 3.2 : -1
+    for (let li = 0; li < layers.length - 1; li++) {
+      const A = layers[li]
+      const B = layers[li + 1]
+      const edgeHot = curCell ? clamp(1 - Math.abs(wave - (li + 0.5)) * 1.4) : 0
+      for (let i = 0; i < A.length; i++) {
+        for (let j = 0; j < B.length; j++) {
+          const isTarget = curCell && li === 2 && j === curCell.kind
+          const wBias = ((i * 3 + j * 5 + li) % 4) / 4
+          const hot = edgeHot * (isTarget ? 1 : 0.45 + 0.55 * wBias)
+          pen.strokeStyle = hot > 0.15 ? rgba(isTarget ? STATE_COLOR[curCell.kind] : DEEP, 0.25 + 0.7 * hot) : rgba(INK, 0.14 + 0.14 * wBias)
+          pen.lineWidth = hot > 0.15 ? 1.1 + 1.1 * hot : 0.7 + 0.6 * wBias
+          pen.beginPath()
+          pen.moveTo(A[i][0], A[i][1])
+          pen.lineTo(B[j][0], B[j][1])
+          pen.stroke()
+        }
+      }
+    }
+
+    layers.forEach((L, li) => {
+      const nodeHot = curCell ? clamp(1 - Math.abs(wave - li) * 1.6) : 0
+      L.forEach(([nx, ny], ni) => {
+        const outMatch = li === 3 && curCell && ni === curCell.kind && nodeHot > 0.2
+        if (nodeHot > 0.25 && (li < 3 || outMatch)) {
+          dotAt(pen, nx, ny, 7.5, MARK, 0.72 * nodeHot)
+        }
+        const fill = li === 3 ? STATE_COLOR[ni] : li === 0 ? TEAL : INK
+        dotAt(pen, nx, ny, 4.4, fill, li === 3 ? 0.95 : 0.8)
+        dotAt(pen, nx, ny, 2, [255, 255, 255], 0.85)
+      })
+    })
+    text(pen, layers[0][0][0], net.y + net.h - 7, view.L('입력', 'In'), 0.75, { size: 11, align: 'center' })
+    text(pen, (layers[1][0][0] + layers[2][0][0]) / 2, net.y + net.h - 7, view.L('은닉', 'Hidden'), 0.75, { size: 11, align: 'center' })
+    text(pen, layers[3][0][0], net.y + net.h - 7, view.L('출력', 'Out'), 0.75, { size: 11, align: 'center' })
+
+    const names = [view.L('생존', 'Live'), view.L('분열', 'Div'), view.L('사멸', 'Dead')]
+    const binH = (out2.h - 10) / 3
+    for (let k = 0; k < 3; k++) {
+      const by = out2.y + k * (binH + 5)
+      paper(pen, out2.x, by, out2.w, binH, 4, 5)
+      const count = CELLS.filter((c) => c.kind === k && time >= c.at + 1.38).length
+      const flash = curCell && curCell.kind === k && curProg > 0.75 ? phase(curProg, 0.75, 0.95) : 0
+      if (flash > 0) {
+        pen.fillStyle = rgba(MARK, 0.55 * flash)
+        pen.beginPath()
+        pen.roundRect(out2.x + 1, by + 1, out2.w - 2, binH - 2, 3)
+        pen.fill()
+      }
+      pen.fillStyle = rgba(STATE_COLOR[k], 0.16)
+      pen.beginPath()
+      pen.roundRect(out2.x + 1, by + 1, out2.w - 2, 17, [3, 3, 0, 0])
+      pen.fill()
+      text(pen, out2.x + out2.w / 2, by + 13.5, names[k], 1, { size: 11, weight: 600, align: 'center', color: STATE_COLOR[k] })
+
+      for (let m = 0; m < count; m++) {
+        drawCell(pen, out2.x + 18 + m * 24, by + 31, 8.2, k, 1, 0)
+      }
+    }
+
+    if (curCell) {
+      const idx = CELLS.indexOf(curCell)
+      const [sx, sy] = cellPos(idx)
+      if (curProg < 0.28) {
+        const e = phase(curProg, 0, 0.28)
+        const [tx, ty] = layers[0][1]
+        drawCell(pen, mix(sx, tx, e), mix(sy, ty, e) - 10 * Math.sin(Math.PI * e), 9.5, curCell.kind, 1, 0.85)
+      } else if (curProg > 0.72) {
+        const e = phase(curProg, 0.72, 1)
+        const [ox, oy] = layers[3][curCell.kind]
+        const tx = out2.x + out2.w / 2
+        const ty = out2.y + curCell.kind * (binH + 5) + 31
+        drawCell(pen, mix(ox, tx, e), mix(oy, ty, e) - 8 * Math.sin(Math.PI * e), 9, curCell.kind, 1, 0.85)
+      }
+    }
+  }
+
+  /* ---- 3.0 소프트웨어 패널 (자연어 에이전트) ---- */
+
+  function drawEra3(pen, time, view) {
+    const { p3, ed3, nn3, agent, bubblePos, report, miniLayers, narrow } = P
+    const active = lit(time, 17.8, 29.8)
+    panel(pen, p3, view.L('소프트웨어 3.0 (자연어 에이전트)', 'Software 3.0 (LLM agent)'), '3.0', active)
+
+    // 자연어 요청 말풍선
+    const bAlpha = phase(time, 18.0, 18.7)
+    if (bAlpha > 0) {
+      const promptStr = narrow
+        ? view.L('"세포 분류 후 평균 보고서 작성"', '"Classify cells & write report"')
+        : view.L('"세포 분류 뒤 발현 평균 보고서 작성해 줘"', '"Classify cells, average, write report"')
+      pen.save()
+      pen.globalAlpha = bAlpha
+      pen.font = `600 11.5px ${P.font}`
+      const bw = Math.min(p3.w - 20, pen.measureText(promptStr).width + 24)
+      const bx = bubblePos[0] - bw / 2
+      const by = bubblePos[1] - 11
+      const talkGlow = lit(time, 18.2, 20.2)
+      if (talkGlow > 0) {
+        pen.fillStyle = rgba(MARK, 0.65 * talkGlow)
+        pen.beginPath()
+        pen.roundRect(bx - 3, by - 3, bw + 6, 29, 14)
+        pen.fill()
+      }
+      pen.fillStyle = rgba(INK, 0.94)
+      pen.beginPath()
+      pen.roundRect(bx, by, bw, 23, 11.5)
+      pen.fill()
+      text(pen, bubblePos[0], by + 15.5, promptStr, 1, { size: 11.5, weight: 600, align: 'center', color: [255, 255, 255] })
+      pen.restore()
+    }
+
+    // 왼쪽 카드: 코드 편집기 (1.0 도구 호출)
+    const edGlow = lit(time, 20.6, 23.6)
+    if (edGlow > 0) {
+      pen.fillStyle = rgba(MARK, 0.6 * edGlow)
+      pen.beginPath()
+      pen.roundRect(ed3.x - 4, ed3.y - 4, ed3.w + 8, ed3.h + 8, 7)
+      pen.fill()
+    }
+    paper(pen, ed3.x, ed3.y, ed3.w, ed3.h, 5)
+    text(pen, ed3.x + 8, ed3.y + 16, narrow ? view.L('1.0 코드', '1.0 Code') : view.L('1.0 코드 편집기', '1.0 Code editor'), 1, { size: 11, weight: 600, color: TEAL })
+    const codeDone = phase(time, 21.0, 22.8)
+    const codeLines = narrow
+      ? ['mean(df)', 't_test()', 'out = 2.9']
+      : ['df = read("expr.csv")', 'up = df[val > 2.0]', 'mean_t = 2.9', 'mean_c = 1.1', 'save_table(up)']
+    codeLines.forEach((ln, i) => {
+      const show = phase(time, 20.8 + i * 0.32, 21.2 + i * 0.32)
+      if (show <= 0) return
+      const ly = ed3.y + (narrow ? 34 + i * 17 : 39 + i * 22)
+      const fresh = lit(time, 20.8 + i * 0.32, 21.6 + i * 0.32)
+      if (fresh > 0) {
+        pen.fillStyle = rgba(MARK, 0.65 * fresh)
+        pen.fillRect(ed3.x + 6, ly - 11, ed3.w - 12, 15)
+      }
+      text(pen, ed3.x + 8, ly, ln, show, { size: 11, font: MONO, color: i >= 2 ? CORAL : INK })
+    })
+    if (!narrow && codeDone > 0.7) {
+      pen.fillStyle = rgba(SAGE, 0.16 * codeDone)
+      pen.beginPath()
+      pen.roundRect(ed3.x + 8, ed3.y + ed3.h - 28, ed3.w - 16, 20, 4)
+      pen.fill()
+      text(pen, ed3.x + ed3.w / 2, ed3.y + ed3.h - 14, view.L('계산 완료: 3종 > 2.0', 'Done: 3 genes > 2.0'), codeDone, { size: 11, weight: 600, align: 'center', color: SAGE })
+    }
+
+    // 오른쪽 카드: 신경망 모델 (2.0 도구 호출)
+    const nnGlow = lit(time, 24.0, 27.0)
+    if (nnGlow > 0) {
+      pen.fillStyle = rgba(MARK, 0.6 * nnGlow)
+      pen.beginPath()
+      pen.roundRect(nn3.x - 4, nn3.y - 4, nn3.w + 8, nn3.h + 8, 7)
+      pen.fill()
+    }
+    paper(pen, nn3.x, nn3.y, nn3.w, nn3.h, 5)
+    text(pen, nn3.x + 8, nn3.y + 16, narrow ? view.L('2.0 모델', '2.0 Model') : view.L('2.0 신경망 모델', '2.0 Neural net'), 1, { size: 11, weight: 600, color: TEAL })
+
+    const nnWave = (time - 24.4) / 1.8
+    for (let li = 0; li < miniLayers.length - 1; li++) {
+      const A = miniLayers[li]
+      const B = miniLayers[li + 1]
+      const hot = nnWave >= 0 && nnWave <= 1.2 ? clamp(1 - Math.abs(nnWave * 2.2 - (li + 0.5)) * 1.4) : 0
+      for (const a of A) {
+        for (const b of B) {
+          pen.strokeStyle = hot > 0.1 ? rgba(DEEP, 0.25 + 0.65 * hot) : rgba(INK, 0.18)
+          pen.lineWidth = hot > 0.1 ? 1.4 : 0.8
+          pen.beginPath()
+          pen.moveTo(a[0], a[1])
+          pen.lineTo(b[0], b[1])
+          pen.stroke()
+        }
+      }
+    }
+    miniLayers.forEach((L, li) => {
+      const hot = nnWave >= 0 && nnWave <= 1.2 ? clamp(1 - Math.abs(nnWave * 2.2 - li) * 1.6) : 0
+      L.forEach(([nx, ny], ni) => {
+        if (hot > 0.2) dotAt(pen, nx, ny, 6.2, MARK, 0.7 * hot)
+        dotAt(pen, nx, ny, 3.6, li === 2 ? STATE_COLOR[ni] : TEAL, 0.92)
+      })
+    })
+    const nnDone = phase(time, 25.8, 26.8)
+    if (!narrow && nnDone > 0) {
+      pen.fillStyle = rgba(PLUM, 0.15 * nnDone)
+      pen.beginPath()
+      pen.roundRect(nn3.x + 8, nn3.y + nn3.h - 28, nn3.w - 16, 20, 4)
+      pen.fill()
+      // 2.0 분류 개수와 정확히 일치: 생존 2, 분열 2, 사멸 1
+      text(pen, nn3.x + nn3.w / 2, nn3.y + nn3.h - 14, view.L('생존 2, 분열 2, 사멸 1', 'Live 2, Div 2, Dead 1'), nnDone, { size: 11, weight: 600, align: 'center', color: PLUM })
+    }
+
+    // 연결 점선 (에이전트 라벨과 겹치지 않게 아래쪽에서 시작)
+    const sc = narrow ? 0.64 : 0.76
+    const labelBottom = agent[1] + 29 * sc + 17
+    const leftLink = [ed3.x + ed3.w, ed3.y + ed3.h * 0.45]
+    const rightLink = [nn3.x, nn3.y + nn3.h * 0.45]
+    const repTop = [report.x + report.w / 2, report.y]
+
+    pen.save()
+    pen.setLineDash([4, 3])
+    pen.lineWidth = 1.2
+    pen.strokeStyle = rgba(TEAL, 0.35 + 0.5 * phase(time, 20.0, 20.6))
+    pen.beginPath()
+    pen.moveTo(agent[0] - 22 * sc, agent[1])
+    pen.lineTo(leftLink[0], leftLink[1])
+    pen.stroke()
+
+    pen.strokeStyle = rgba(TEAL, 0.35 + 0.5 * phase(time, 23.6, 24.2))
+    pen.beginPath()
+    pen.moveTo(agent[0] + 22 * sc, agent[1])
+    pen.lineTo(rightLink[0], rightLink[1])
+    pen.stroke()
+
+    if (repTop[1] > labelBottom + 3) {
+      pen.strokeStyle = rgba(TEAL, 0.3 + 0.5 * phase(time, 22.8, 23.5))
+      pen.beginPath()
+      pen.moveTo(agent[0], labelBottom)
+      pen.lineTo(repTop[0], repTop[1])
+      pen.stroke()
+    }
+    pen.restore()
+
+    // 호출 스파크
+    spark(pen, [bubblePos[0], bubblePos[1] + 12], [agent[0], agent[1] - 22 * sc], 0, (time - 18.8) / 0.8)
+    spark(pen, [agent[0] - 18 * sc, agent[1]], leftLink, -0.1, (time - 19.9) / 0.9)
+    spark(pen, leftLink, [report.x + 28, report.y + 12], 0.14, (time - 22.6) / 0.9, CORAL)
+    spark(pen, [agent[0] + 18 * sc, agent[1]], rightLink, 0.1, (time - 23.5) / 0.9)
+    spark(pen, rightLink, [report.x + report.w - 28, report.y + 12], -0.14, (time - 26.2) / 0.9, SAGE)
+
+    // 분석 보고서 문서 (report.md)
+    const repAlpha = phase(time, 22.6, 23.4)
+    if (repAlpha > 0) {
+      pen.save()
+      pen.globalAlpha = repAlpha
+      const repGlow = Math.max(lit(time, 23.2, 24.4), lit(time, 26.8, 28.4))
+      if (repGlow > 0) {
+        pen.fillStyle = rgba(MARK, 0.55 * repGlow)
+        pen.beginPath()
+        pen.roundRect(report.x - 4, report.y - 4, report.w + 8, report.h + 8, 7)
+        pen.fill()
+      }
+      paper(pen, report.x, report.y, report.w, report.h, 5)
+      text(pen, report.x + 10, report.y + 17, view.L('# 분석 보고서 (report.md)', '# Report (report.md)'), 1, { size: 11.5, weight: 600, color: TEAL })
+
+      const r1 = phase(time, 23.3, 24.1)
+      const r2 = phase(time, 26.9, 27.7)
+      const r3 = phase(time, 27.7, 28.5)
+      text(pen, report.x + 10, report.y + 35, view.L('1.0 발현 > 2.0: 3종 (평균 2.9)', '1.0 Expr > 2.0: 3 (mean 2.9)'), r1, { size: 11, color: INK })
+      text(pen, report.x + 10, report.y + 52, view.L('2.0 세포: 생존 2, 분열 2, 사멸 1', '2.0 Cells: 2 live, 2 div, 1 dead'), r2, { size: 11, color: INK })
+      text(pen, report.x + 10, report.y + 69, view.L('원본 파일 보존 확인', 'Raw files kept intact'), r3, { size: 11, weight: 600, color: SAGE })
+
+      const gx = report.x + report.w - 66
+      const gy = report.y + report.h - 15
+      pen.strokeStyle = rgba(INK, 0.45)
+      pen.lineWidth = 0.9
+      pen.beginPath()
+      pen.moveTo(gx, gy)
+      pen.lineTo(gx + 54, gy)
+      pen.stroke()
+      const bars = [
+        [28 * r1, CORAL],
+        [13 * r1, BLUE],
+        [32 * r2, SAGE],
+      ]
+      bars.forEach(([bh, col], bi) => {
+        pen.fillStyle = rgba(col, 0.9)
+        pen.fillRect(gx + 5 + bi * 17, gy - bh, 11, bh)
+      })
+      pen.restore()
+    }
+
+    // 가운데 AI 에이전트 로봇
+    const busy = Math.max(lit(time, 18.6, 21.0), lit(time, 23.3, 25.0), lit(time, 26.8, 28.4))
+    robot(pen, agent[0], agent[1], sc, time, busy, view, phase(time, 17.6, 18.4))
+  }
+
+  function paint(pen, time, view) {
+    const { W, H } = P
+    pen.globalAlpha = 1
+    pen.globalCompositeOperation = 'source-over'
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    drawEra1(pen, time, view)
+    drawEra2(pen, time, view)
+    drawEra3(pen, time, view)
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 656] : [722, 476]),
+    setup(view) {
+      setup(view)
+    },
+    paint,
+    caption(time, { L }) {
+      if (time < 9.0) return L('소프트웨어 1.0에서는 사람이 코드 줄에 조건을 직접 적는다. 유전자 발현 표의 각 행이 기준값을 통과하며 위아래로 나뉜다.', 'In Software 1.0, a human writes explicit rules in code. Each gene expression row passes the threshold check and sorts into upper and lower groups.')
+      if (time < 17.8) return L('소프트웨어 2.0에서는 신경망 층이 수많은 세포 사진으로 가중치를 익힌다. 현미경 세포 이미지가 층을 지나며 생존, 분열, 사멸 상태로 분류된다.', 'In Software 2.0, neural network layers learn weights from many cell images. Microscopy images pass through the layers to classify live, dividing, and dying states.')
+      if (time < 24.2) return L('소프트웨어 3.0에서는 일상 언어 요청을 받은 AI 에이전트가 필요한 도구를 차례로 부른다. 먼저 파이썬 코드 편집기에서 발현 표의 평균을 계산한다.', 'In Software 3.0, an AI agent takes a natural-language request and calls tools in sequence. First, it runs Python code to compute averages from the expression table.')
+      return L('이어 신경망 모델로 세포 상태를 분류하고 두 결과를 분석 보고서 문서로 정리한다. 세 방식의 소프트웨어가 한 생명과학 작업 흐름에서 함께 작동한다.', 'Next, it calls the neural network to classify cells and compiles both results into a report document. All three paradigms work together in one life-science workflow.')
+    },
+    alt: ({ L }) =>
+      L(
+        '소프트웨어 1.0에서는 유전자 발현 CSV 행들이 파이썬 if 조건문을 통과해 위아래로 나뉜다. 소프트웨어 2.0에서는 현미경 세포 이미지가 신경망 층을 지나 생존, 분열, 사멸 상태로 분류된다. 소프트웨어 3.0에서는 가운데 AI 에이전트가 자연어 요청을 받아 왼쪽 코드 편집기와 오른쪽 신경망을 차례로 호출해 분석 보고서 문서를 완성한다.',
+        'In Software 1.0, gene expression CSV rows pass through a Python if rule and split into two buckets. In Software 2.0, microscopy cell images pass through neural network layers into live, dividing, and dying classes. In Software 3.0, a central AI agent receives a natural-language request and calls both the code editor and the neural network to compile an analysis report.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

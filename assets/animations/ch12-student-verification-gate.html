@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>생명과학 학생의 4단계 AI 검증 관문</title>
+</head>
+<body>
+<noscript><img src="ch12-student-verification-gate.png" alt="학생 가설 선기록, 읽기 전용 원본 분리와 AI 출력 생성, 3개 검증 관문, AI 창 접기와 위키 노트 완성 과정" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 12장. 자동화 편향을 막고 인식적 주체성을 지키는 생명과학 학생의 4단계 검증 관문.
+ *
+ * 1단계: AI 창이 닫혀 있는 동안 학생 노트에 내 가설 2줄을 노란 형광으로 먼저 적는다.
+ * 2단계: 개인정보 제거를 확인한 읽기 전용 원본 파일 옆에서 AI 에이전트(robot)가
+ *        출력 카드 3장(확인 사실, 통계 수치, 가짜 출처/개인정보)을 만든다.
+ * 3단계: 카드들이 3개 검문 게이트(원문 대조, Python 검산, 멈춤 신호)를 통과하며
+ *        미확인 출처와 개인정보 카드는 빨간 관문에서 차단되고 검증된 카드만 통과한다.
+ * 4단계: AI 창을 접고 학생 위키 노트에 내 말 3문장과 질문 수정 근거를 기록해 완성한다.
+ */
+(() => {
+  const { clamp, mix, phase, flash } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const MONO = 'ui-monospace, Menlo, Consolas, monospace'
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  // 4단계 타임라인 (초)
+  const T_S1 = [0.6, 6.2]       // 1단계: 학생 가설 선기록 (AI 창 닫힘)
+  const T_RAW = [6.4, 9.0]      // 2단계 앞: 원본 읽기 전용 + 개인정보 제거
+  const T_AI_OPEN = [8.4, 9.8]  // AI 창 펼침
+  const T_GEN = [9.8, 13.8]     // 에이전트가 카드 3장 생성
+  const T_G1 = [14.0, 17.2]     // 3단계: 원문 대조 통과
+  const T_G2 = [17.2, 20.4]     // 3단계: Python 검산 통과
+  const T_G3 = [20.4, 23.8]     // 3단계: 멈춤 신호 차단
+  const T_AI_FOLD = [24.0, 25.4]// 4단계: AI 창 접기
+  const T_WIKI = [25.4, 29.5]   // 4단계: 내 말 3문장 + 질문 수정 근거
+  const END = 32
+
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 658 : 476
+
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font,
+        note: [16, 22, 150, 202],
+        raw: [16, 238, 150, 222],
+        aiBox: [180, 22, 146, 438],
+        agent: [253, 112],
+        gateBox: [340, 22, 192, 438],
+        gates: [
+          [350, 68, 172, 112],
+          [350, 194, 172, 112],
+          [350, 320, 172, 112],
+        ],
+        wiki: [546, 22, 160, 438],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font,
+        note: [12, 10, 158, 112],
+        raw: [180, 10, 158, 112],
+        aiBox: [12, 130, 326, 104],
+        agent: [60, 188],
+        gateBox: [12, 242, 326, 232],
+        gates: [
+          [22, 272, 306, 60],
+          [22, 338, 306, 60],
+          [22, 404, 306, 60],
+        ],
+        wiki: [12, 482, 326, 166],
+      }
+    }
+  }
+
+  function text(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${size}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function paper(pen, x, y, w, h, r = 6, blur = 9, fill = '#fff') {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.18)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = fill
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.17)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function dotAt(pen, x, y, r, color) {
+    pen.fillStyle = rgba(color, 1)
+    pen.beginPath()
+    pen.arc(x, y, r, 0, Math.PI * 2)
+    pen.fill()
+  }
+
+  /** karpathy-wiki.html의 robot() 모양 그대로 구현 */
+  function robot(pen, x, y, scale, time, busy, sleeping, alpha, view) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(x, y + (sleeping ? 0 : 1.5 * Math.sin(1.7 * time)))
+    pen.scale(scale, scale)
+    if (busy > 0 && !sleeping) {
+      pen.fillStyle = rgba(MARK, 0.42 * busy)
+      pen.beginPath()
+      pen.arc(0, 0, 39 + 2 * Math.sin(5 * time), 0, Math.PI * 2)
+      pen.fill()
+    }
+    pen.strokeStyle = rgba(TEAL, sleeping ? 0.55 : 1)
+    pen.lineWidth = 2
+    pen.beginPath()
+    pen.moveTo(0, -20)
+    pen.lineTo(0, -27)
+    pen.stroke()
+    dotAt(pen, 0, -29, 3, sleeping ? [120, 148, 148] : TEAL)
+    pen.fillStyle = rgba(TEAL, sleeping ? 0.55 : 1)
+    pen.beginPath()
+    pen.roundRect(-25, -20, 50, 38, 10)
+    pen.fill()
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(-19, -13, 38, 22, 7)
+    pen.fill()
+    const blink = sleeping ? 0.14 : (Math.sin(time * 1.9) > 0.985 ? 0.15 : 1)
+    pen.fillStyle = rgba(INK, sleeping ? 0.6 : 1)
+    for (const ex of [-8, 8]) {
+      pen.beginPath()
+      pen.ellipse(ex, -2, 2.7, 3.6 * blink, 0, 0, Math.PI * 2)
+      pen.fill()
+    }
+    pen.restore()
+    text(pen, x, y + 32 * scale + 6, view.L('AI 에이전트', 'AI agent'), alpha * (sleeping ? 0.65 : 0.92), { size: 11.5, weight: 600, align: 'center' })
+  }
+
+  /** 자물쇠 아이콘 (읽기 전용 원본) */
+  function padlock(pen, x, y, color) {
+    pen.save()
+    pen.strokeStyle = rgba(color, 0.95)
+    pen.fillStyle = rgba(color, 0.95)
+    pen.lineWidth = 1.6
+    pen.beginPath()
+    pen.arc(x, y - 4, 4.5, Math.PI, 0)
+    pen.stroke()
+    pen.beginPath()
+    pen.roundRect(x - 6, y - 4, 12, 10, 2)
+    pen.fill()
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.arc(x, y + 1, 1.5, 0, Math.PI * 2)
+    pen.fill()
+    pen.restore()
+  }
+
+  /** 1단계: 학생 노트 (내 가설 2줄 선기록) */
+  function studentNote(pen, [x, y, w, h], time, view) {
+    const active = phase(time, 0.4, 1.0) * (1 - phase(time, T_S1[1], T_S1[1] + 0.8))
+    if (active > 0) {
+      pen.fillStyle = rgba(MARK, 0.45 * active)
+      pen.beginPath()
+      pen.roundRect(x - 4, y - 4, w + 8, h + 8, 9)
+      pen.fill()
+    }
+    paper(pen, x, y, w, h, 6, 9)
+
+    // 상단 스프링 링
+    pen.fillStyle = rgba(TEAL, 0.1)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 26, [6, 6, 0, 0])
+    pen.fill()
+    text(pen, x + 10, y + 18, view.L('1. 학생 노트', '1. Student note'), 1, { size: 12, weight: 600, color: TEAL })
+
+    const l1 = phase(time, 1.2, 3.2)
+    const l2 = phase(time, 3.3, 5.2)
+    const done = phase(time, 5.2, 5.9)
+
+    const y1 = P.narrow ? y + 48 : y + 58
+    const y2 = P.narrow ? y + 76 : y + 104
+
+    // 형광펜 하이라이트 + 내 가설 2줄
+    if (l1 > 0) {
+      pen.fillStyle = rgba(MARK, 0.62)
+      pen.beginPath()
+      pen.roundRect(x + 8, y1 - 15, (w - 16) * l1, 22, 4)
+      pen.fill()
+      const s1 = view.L('가설: BAX 증가', 'Hyp: BAX up')
+      text(pen, x + 12, y1, s1.slice(0, Math.max(1, Math.round(s1.length * l1))), 1, { size: 11.5, weight: 600 })
+    }
+    if (l2 > 0) {
+      pen.fillStyle = rgba(MARK, 0.62)
+      pen.beginPath()
+      pen.roundRect(x + 8, y2 - 15, (w - 16) * l2, 22, 4)
+      pen.fill()
+      const s2 = view.L('대조: 용매 단독', 'Ctrl: DMSO only')
+      text(pen, x + 12, y2, s2.slice(0, Math.max(1, Math.round(s2.length * l2))), 1, { size: 11.5, weight: 600 })
+    }
+    if (done > 0) {
+      pen.fillStyle = rgba(GREEN, 0.14 * done)
+      pen.beginPath()
+      pen.roundRect(x + 10, y + h - 28, w - 20, 20, 10)
+      pen.fill()
+      text(pen, x + w / 2, y + h - 14, view.L('내 가설 선기록 ✓', 'Pre-logged ✓'), done, { size: 11, weight: 600, align: 'center', color: GREEN })
+    }
+    if (!P.narrow) {
+      text(pen, x + 12, y + 144, view.L('AI 답 보기 전', 'Before reading AI'), 0.72, { size: 11 })
+      text(pen, x + 12, y + 160, view.L('먼저 생각 적기', 'write own guess'), 0.72, { size: 11 })
+    }
+  }
+
+  /** 2단계: 읽기 전용 원본 파일 + 개인정보 제거 확인 */
+  function rawSource(pen, [x, y, w, h], time, view) {
+    const active = phase(time, T_RAW[0], T_RAW[0] + 0.6) * (1 - phase(time, T_RAW[1], T_RAW[1] + 0.8))
+    if (active > 0) {
+      pen.fillStyle = rgba(MARK, 0.45 * active)
+      pen.beginPath()
+      pen.roundRect(x - 4, y - 4, w + 8, h + 8, 9)
+      pen.fill()
+    }
+    paper(pen, x, y, w, h, 6, 9, '#fafcfc')
+    pen.fillStyle = rgba(BLUE, 0.11)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 26, [6, 6, 0, 0])
+    pen.fill()
+    text(pen, x + 10, y + 18, view.L('2. 원본 분리', '2. Raw files'), 1, { size: 12, weight: 600, color: BLUE })
+    padlock(pen, x + w - 16, y + 14, BLUE)
+
+    const scrubbed = phase(time, T_RAW[0] + 0.6, T_RAW[1] - 0.6)
+    if (!P.narrow) {
+      // 파일 2개 아이콘 카드
+      paper(pen, x + 12, y + 38, w - 24, 44, 4, 4)
+      text(pen, x + 20, y + 56, 'viability.csv', 0.95, { size: 11, weight: 600, font: MONO, color: BLUE })
+      text(pen, x + 20, y + 73, view.L('읽기 전용 보호', 'Read-only lock'), 0.78, { size: 11 })
+
+      paper(pen, x + 12, y + 92, w - 24, 44, 4, 4)
+      text(pen, x + 20, y + 110, view.L('논문 초록 원문', 'Paper abstract'), 0.95, { size: 11, weight: 600 })
+      text(pen, x + 20, y + 127, view.L('원본 수정 금지', 'No overwrite'), 0.78, { size: 11 })
+
+      // 개인정보 제거 확인 영역
+      const py = y + 150
+      pen.fillStyle = rgba(scrubbed > 0.6 ? GREEN : CORAL, 0.12)
+      pen.beginPath()
+      pen.roundRect(x + 10, py, w - 20, 56, 6)
+      pen.fill()
+      text(pen, x + 18, py + 19, view.L('이름, 학번 확인', 'Name & ID check'), 0.85, { size: 11, weight: 600 })
+      // 검은 마스킹 바가 개인정보 덮음
+      pen.fillStyle = rgba(INK, 0.72)
+      pen.fillRect(x + 18, py + 26, (w - 42) * clamp(scrubbed), 7)
+      if (scrubbed > 0.75) {
+        text(pen, x + 18, py + 48, view.L('개인정보 제거 ✓', 'PII stripped ✓'), scrubbed, { size: 11, weight: 600, color: GREEN })
+      }
+    } else {
+      text(pen, x + 10, y + 46, 'viability.csv', 0.95, { size: 11, weight: 600, font: MONO, color: BLUE })
+      text(pen, x + 10, y + 64, view.L('읽기 전용 원본', 'Read-only raw'), 0.8, { size: 11 })
+      pen.fillStyle = rgba(scrubbed > 0.6 ? GREEN : CORAL, 0.12)
+      pen.beginPath()
+      pen.roundRect(x + 8, y + 76, w - 16, 30, 5)
+      pen.fill()
+      text(pen, x + w / 2, y + 95, scrubbed > 0.6 ? view.L('개인정보 제거 ✓', 'PII stripped ✓') : view.L('개인정보 점검', 'Check PII'), 1, { size: 11, weight: 600, align: 'center', color: scrubbed > 0.6 ? GREEN : CORAL })
+    }
+  }
+
+  /** AI 에이전트 창 (1단계 닫힘 -> 2~3단계 펼침 -> 4단계 접힘) */
+  function aiDrawer(pen, [x, y, w, h], time, view) {
+    const open = phase(time, T_AI_OPEN[0], T_AI_OPEN[1])
+    const fold = phase(time, T_AI_FOLD[0], T_AI_FOLD[1])
+    const expanded = open * (1 - fold)
+    const closedH = P.narrow ? 32 : 42
+    const foldedH = P.narrow ? 104 : 158
+    const curH = time < T_AI_FOLD[0]
+      ? mix(closedH, h, open)
+      : mix(h, foldedH, fold)
+
+    pen.save()
+    // 펼침/접힘 배경 틀
+    paper(pen, x, y, w, curH, 8, 9, fold > 0.5 ? '#f2f5f5' : '#fff')
+    pen.strokeStyle = rgba(TEAL, open > 0.1 ? (fold > 0.5 ? 0.35 : 0.72) : 0.25)
+    pen.lineWidth = 1.4
+    pen.beginPath()
+    pen.roundRect(x, y, w, curH, 8)
+    pen.stroke()
+
+    // 헤더 바
+    pen.fillStyle = rgba(TEAL, fold > 0.5 || open < 0.1 ? 0.14 : 0.9)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 28, [8, 8, open < 0.1 ? 8 : 0, open < 0.1 ? 8 : 0])
+    pen.fill()
+
+    const hdrCol = fold > 0.5 || open < 0.1 ? TEAL : [255, 255, 255]
+    const hdrLabel = open < 0.2
+      ? view.L('AI 창 닫힘', 'AI window closed')
+      : fold > 0.5
+        ? view.L('AI 창 접힘', 'AI folded')
+        : view.L('AI 출력 생성', 'AI drafting')
+    text(pen, x + w / 2, y + 18, hdrLabel, 1, { size: 11.5, weight: 600, align: 'center', color: hdrCol })
+
+    // 로봇 표시 (펼쳐진 뒤와 접힌 헤더 요약 상태 모두 표시)
+    if (open > 0.15) {
+      const busy = phase(time, T_GEN[0], T_GEN[1]) * (1 - phase(time, T_GEN[1], T_GEN[1] + 0.6))
+      const rx = P.narrow ? x + 52 : P.agent[0]
+      const ry = P.narrow ? y + 60 : (fold > 0 ? mix(P.agent[1], y + 84, fold) : P.agent[1])
+      const rScale = P.narrow ? 0.72 : mix(0.95, 0.82, fold)
+      robot(pen, rx, ry, rScale, time, busy, fold > 0.55, open, view)
+
+      if (P.narrow && fold > 0.55) {
+        text(pen, x + 114, y + 58, view.L('AI 창을 접고 직접 정리', 'AI closed for own synthesis'), fold, { size: 11.5, weight: 600, color: TEAL })
+        text(pen, x + 114, y + 78, view.L('검증 통과 카드만 위키로 이동', 'Only verified cards enter wiki'), fold * 0.82, { size: 11 })
+      }
+      if (!P.narrow && fold > 0.55) {
+        text(pen, x + w / 2, y + 144, view.L('직접 설명을 위해 접음', 'Folded to write own note'), fold * 0.85, { size: 11, align: 'center', color: TEAL })
+      }
+    } else if (!P.narrow) {
+      // 닫혀 있는 동안 아래 공간에 안내 힌트 (1단계)
+      pen.strokeStyle = rgba(INK, 0.16)
+      pen.lineWidth = 1.2
+      pen.setLineDash([4, 4])
+      pen.beginPath()
+      pen.roundRect(x + 4, y + 52, w - 8, h - 56, 8)
+      pen.stroke()
+      pen.setLineDash([])
+      text(pen, x + w / 2, y + 148, view.L('1단계: 닫아 둠', 'Step 1: kept closed'), 0.6, { size: 11.5, weight: 600, align: 'center' })
+      text(pen, x + w / 2, y + 168, view.L('학생 가설 먼저 작성', 'Student writes first'), 0.55, { size: 11, align: 'center' })
+    }
+    pen.restore()
+  }
+
+  /** 출력 카드 한 장 (생성 -> 관문으로 이동 -> 통과 또는 차단) */
+  function outputCard(pen, x, y, w, h, title, sub, tagCol, status, alpha) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    paper(pen, x, y, w, h, 5, 6)
+    // 왼쪽 색 띠
+    pen.fillStyle = rgba(tagCol, 0.92)
+    pen.beginPath()
+    pen.roundRect(x, y, 5, h, [5, 0, 0, 5])
+    pen.fill()
+    if (status === 'pass') {
+      pen.strokeStyle = rgba(GREEN, 0.85)
+      pen.lineWidth = 1.5
+      pen.beginPath()
+      pen.roundRect(x, y, w, h, 5)
+      pen.stroke()
+    } else if (status === 'block') {
+      pen.strokeStyle = rgba(CORAL, 0.9)
+      pen.lineWidth = 1.7
+      pen.beginPath()
+      pen.roundRect(x, y, w, h, 5)
+      pen.stroke()
+    }
+    text(pen, x + 11, y + (h > 42 ? 20 : 17), title, 1, { size: 11, weight: 600, color: status === 'block' ? CORAL : INK })
+    if (sub) {
+      text(pen, x + 11, y + (h > 42 ? 37 : 32), sub, 0.84, { size: 11, font: sub.includes('p=') || sub.includes('doi') ? MONO : P.font, color: status === 'block' ? CORAL : INK })
+    }
+    pen.restore()
+  }
+
+  /** 3단계: 검문 게이트 3개 */
+  function verificationGates(pen, time, view) {
+    const { gateBox, gates, narrow } = P
+    pen.save()
+    pen.fillStyle = 'rgba(255,255,255,0.52)'
+    pen.beginPath()
+    pen.roundRect(...gateBox, 12)
+    pen.fill()
+    pen.strokeStyle = rgba(INK, 0.22)
+    pen.lineWidth = 1.1
+    pen.stroke()
+    text(pen, gateBox[0] + gateBox[2] / 2, gateBox[1] + 24, view.L('3. 검증 관문', '3. Verification gates'), 0.95, { size: 12.5, weight: 600, align: 'center', color: INK })
+
+    const specs = [
+      {
+        box: gates[0], t: T_G1, ok: true, col: BLUE,
+        name: view.L('원문 대조', 'Paper check'),
+        passTxt: view.L('통과 ✓', 'Pass ✓'),
+        logTxt: view.L('초록 원문 일치 →', 'Matched abstract →'),
+      },
+      {
+        box: gates[1], t: T_G2, ok: true, col: GREEN,
+        name: view.L('Python 검산', 'Python check'),
+        passTxt: view.L('통과 ✓', 'Pass ✓'),
+        logTxt: view.L('코드 재실행 일치 →', 'Recomputed OK →'),
+      },
+      {
+        box: gates[2], t: T_G3, ok: false, col: CORAL,
+        name: view.L('멈춤 신호', 'Stop signal'),
+        passTxt: view.L('차단 ✕', 'Blocked ✕'),
+        logTxt: '',
+      },
+    ]
+
+    specs.forEach((g) => {
+      const [x, y, w, h] = g.box
+      const scan = phase(time, g.t[0] + 0.5, g.t[0] + 1.5) * (1 - phase(time, g.t[1] - 0.6, g.t[1]))
+      const decided = phase(time, g.t[0] + 1.5, g.t[0] + 2.1)
+
+      paper(pen, x, y, w, h, 7, 5, '#fafcfc')
+
+      // 스캔 노란 빛
+      if (scan > 0.05) {
+        pen.fillStyle = rgba(MARK, 0.35 * scan)
+        pen.beginPath()
+        pen.roundRect(x + 2, y + 2, w - 4, h - 4, 6)
+        pen.fill()
+      }
+
+      // 관문 이름 (상단 좌측)
+      text(pen, x + 10, y + 17, g.name, 0.95, { size: 11.5, weight: 600, color: g.col })
+
+      // 판정 배지 (상단 우측 - 글자 길이에 맞춰 여유 폭 계산)
+      if (decided > 0.05) {
+        const bc = g.ok ? GREEN : CORAL
+        pen.font = `600 11px ${P.font}`
+        const bw = Math.max(60, pen.measureText(g.passTxt).width + 16)
+        const bx = x + w - bw - 8
+        const by = y + 17
+        pen.fillStyle = rgba(bc, 0.16 * decided)
+        pen.beginPath()
+        pen.roundRect(bx, by - 13, bw, 19, 9.5)
+        pen.fill()
+        text(pen, bx + bw / 2, by + 0.5, g.passTxt, decided, { size: 11, weight: 600, align: 'center', color: bc })
+      }
+
+      // 물리적 차단기
+      const postX = narrow ? x + 176 : x + w - 16
+      const pivotY = narrow ? y + 25 : y + 36
+      const armLen = narrow ? 28 : 62
+
+      // 하단 받침대 점
+      pen.fillStyle = rgba(INK, 0.4)
+      pen.beginPath()
+      pen.roundRect(postX - 4, y + h - 8, 8, 4, 2)
+      pen.fill()
+
+      // 회전 팔: 각도 0 = 아래로 닫혀 좌->우 통로 차단
+      // 넓은 화면은 왼쪽 위 안쪽으로(+0.47*PI), 좁은 화면은 오른쪽 위 안쪽으로(-0.47*PI) 열림
+      pen.save()
+      pen.translate(postX, pivotY)
+      const openDir = narrow ? -Math.PI * 0.47 : Math.PI * 0.47
+      const armAngle = g.ok ? mix(0, openDir, decided) : 0
+      pen.rotate(armAngle)
+      pen.strokeStyle = rgba(decided > 0.1 ? (g.ok ? GREEN : CORAL) : INK, 0.9)
+      pen.lineWidth = 4.2
+      pen.lineCap = 'round'
+      pen.beginPath()
+      pen.moveTo(0, 0)
+      pen.lineTo(0, armLen)
+      pen.stroke()
+      pen.restore()
+
+      // 피벗 경첩 원
+      pen.fillStyle = rgba(INK, 0.85)
+      pen.beginPath()
+      pen.arc(postX, pivotY, 3.8, 0, Math.PI * 2)
+      pen.fill()
+
+      // 통과/차단 후 게이트 내부 확인 문구
+      if (!narrow && g.ok && decided > 0.65) {
+        const logA = phase(time, g.t[1] - 0.3, g.t[1] + 0.4)
+        pen.fillStyle = rgba(GREEN, 0.08 * logA)
+        pen.beginPath()
+        pen.roundRect(x + 10, y + 56, w - 34, 34, 6)
+        pen.fill()
+        text(pen, x + 18, y + 77, g.logTxt, logA, { size: 11, weight: 600, color: GREEN })
+      } else if (narrow && decided > 0.45) {
+        const msg = g.ok ? view.L('위키로 반영 →', 'To wiki →') : view.L('전송 중단', 'Stopped')
+        text(pen, postX + 14, y + 47, msg, decided, { size: 11, weight: 600, color: g.ok ? GREEN : CORAL })
+      }
+    })
+    pen.restore()
+  }
+
+  /** 카드 3장의 생성 및 3개 관문 이동 애니메이션 */
+  function movingCards(pen, time, view) {
+    const { aiBox, gates, wiki, narrow } = P
+    const cw = narrow ? 150 : 124
+    const ch = narrow ? 28 : 46
+
+    const items = [
+      {
+        genT: T_GEN[0], gateT: T_G1, ok: true, col: BLUE,
+        title: view.L('논문 사실 요약', 'Paper claim'),
+        sub: narrow ? '' : view.L('BAX 증가 보고', 'BAX up in paper'),
+        gateIdx: 0,
+      },
+      {
+        genT: T_GEN[0] + 1.2, gateT: T_G2, ok: true, col: GREEN,
+        title: view.L('통계 계산 초안', 'Stats draft'),
+        sub: narrow ? '' : 'mean, p=0.03',
+        gateIdx: 1,
+      },
+      {
+        genT: T_GEN[0] + 2.4, gateT: T_G3, ok: false, col: CORAL,
+        title: view.L('가짜 DOI, 개인정보', 'Fake DOI & PII'),
+        sub: narrow ? '' : 'doi:10.9999/xx',
+        gateIdx: 2,
+      },
+    ]
+
+    items.forEach((it, i) => {
+      const born = phase(time, it.genT, it.genT + 0.7)
+      if (born <= 0) return
+
+      const g = gates[it.gateIdx]
+      // 출발점 (AI 창 내부)
+      const home = narrow
+        ? [aiBox[0] + 114, aiBox[1] + 32 + i * 22]
+        : [aiBox[0] + 11, aiBox[1] + 190 + i * 74]
+      // 관문 대기/검사 지점 (헤더 아래에 여유 있게 배치)
+      const inspect = narrow
+        ? [g[0] + 10, g[1] + 25]
+        : [g[0] + 10, g[1] + 44]
+      // 최종 도착지 (통과 -> 관문 오른쪽/위키 연결, 차단 -> 관문 왼쪽 정지)
+      const moveIn = phase(time, it.gateT[0], it.gateT[0] + 1.0)
+      const decided = phase(time, it.gateT[0] + 1.5, it.gateT[1])
+
+      let x = mix(home[0], inspect[0], moveIn)
+      let y = mix(home[1], inspect[1], moveIn)
+      let alpha = born
+      let status = 'none'
+
+      if (it.ok) {
+        if (decided > 0) {
+          status = 'pass'
+          if (!narrow) {
+            // 관문 통과 후 위키 카드 안쪽으로 도킹
+            const endX = wiki[0] + 18
+            const endY = wiki[1] + 64 + i * 52
+            x = mix(inspect[0], endX, decided)
+            y = mix(inspect[1], endY, decided)
+          } else {
+            // 좁은 화면: 관문 통과 상태로 왼쪽 레인에 초록 고정
+            x = inspect[0]
+          }
+        }
+      } else {
+        if (decided > 0) {
+          status = 'block'
+          // 빨간 차단막에 부딪혀 살짝 튕겨 멈춤
+          const recoil = Math.sin(decided * Math.PI) * 6
+          x = inspect[0] - recoil
+        }
+      }
+
+      outputCard(pen, x, y, cw, ch, it.title, it.sub, it.col, status, alpha)
+    })
+  }
+
+  /** 4단계: 학생 위키 노트 (내 말 3문장 + 질문 수정 근거) */
+  function wikiNote(pen, [x, y, w, h], time, view) {
+    const active = phase(time, T_WIKI[0] - 0.3, T_WIKI[0] + 0.5)
+    if (active > 0) {
+      pen.fillStyle = rgba(MARK, 0.35 * active * (1 - 0.5 * phase(time, END - 1.5, END)))
+      pen.beginPath()
+      pen.roundRect(x - 4, y - 4, w + 8, h + 8, 9)
+      pen.fill()
+    }
+    paper(pen, x, y, w, h, 7, 10)
+    pen.fillStyle = rgba(TEAL, 0.12)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 28, [7, 7, 0, 0])
+    pen.fill()
+    text(pen, x + 10, y + 19, '#', 0.8, { size: 13, weight: 600, color: TEAL })
+    text(pen, x + 22, y + 19, view.L('4. 내 위키 노트', '4. My wiki note'), 1, { size: 12, weight: 600, color: TEAL })
+
+    const s1 = phase(time, T_WIKI[0], T_WIKI[0] + 0.9)
+    const s2 = phase(time, T_WIKI[0] + 0.9, T_WIKI[0] + 1.8)
+    const s3 = phase(time, T_WIKI[0] + 1.8, T_WIKI[0] + 2.7)
+    const rev = phase(time, T_WIKI[0] + 2.7, T_WIKI[1])
+
+    if (!P.narrow) {
+      // 상단 검증 통과 카드 수납 영역
+      text(pen, x + 12, y + 48, view.L('검증 통과 근거', 'Verified inputs'), 0.78, { size: 11, weight: 600, color: GREEN })
+      pen.strokeStyle = rgba(GREEN, 0.25)
+      pen.lineWidth = 1
+      pen.setLineDash([3, 3])
+      pen.beginPath()
+      pen.roundRect(x + 10, y + 54, w - 20, 114, 6)
+      pen.stroke()
+      pen.setLineDash([])
+
+      // 내 말 3문장
+      const myY = y + 192
+      text(pen, x + 12, myY, view.L('내 말 3문장', '3 own sentences'), 0.95, { size: 11.5, weight: 600, color: TEAL })
+      const lines = [
+        [s1, view.L('1. BAX 발현 정리', '1. BAX change')],
+        [s2, view.L('2. 대조군 한계', '2. Control limit')],
+        [s3, view.L('3. 검산 수치 확인', '3. Checked stats')],
+      ]
+      lines.forEach(([p, str], i) => {
+        if (p <= 0) return
+        const ly = myY + 24 + i * 26
+        pen.fillStyle = rgba(MARK, 0.42 * p)
+        pen.beginPath()
+        pen.roundRect(x + 10, ly - 14, (w - 20) * p, 20, 4)
+        pen.fill()
+        text(pen, x + 14, ly, str.slice(0, Math.max(1, Math.round(str.length * p))), p, { size: 11, weight: 600 })
+      })
+
+      // 질문 수정 근거
+      if (rev > 0) {
+        const ry = y + 298
+        pen.fillStyle = rgba(PURPLE, 0.1 * rev)
+        pen.strokeStyle = rgba(PURPLE, 0.45 * rev)
+        pen.lineWidth = 1.2
+        pen.beginPath()
+        pen.roundRect(x + 10, ry, w - 20, 86, 6)
+        pen.fill()
+        pen.stroke()
+        text(pen, x + 16, ry + 19, view.L('질문 수정 근거', 'Revision rationale'), rev, { size: 11, weight: 600, color: PURPLE })
+        text(pen, x + 16, ry + 40, view.L('초기 가설과 비교', 'Vs initial hyp.'), rev, { size: 11 })
+        text(pen, x + 16, ry + 58, view.L('용매 독성 조건 반영', 'Add solvent check'), rev, { size: 11 })
+        text(pen, x + 16, ry + 76, view.L('질문 범위 재설정', 'Narrowed question'), rev * 0.9, { size: 11, color: PURPLE })
+      }
+
+      // 완료 배지
+      const done = phase(time, T_WIKI[1] - 0.5, T_WIKI[1] + 0.3)
+      if (done > 0) {
+        pen.fillStyle = rgba(GREEN, 0.16 * done)
+        pen.beginPath()
+        pen.roundRect(x + 12, y + h - 34, w - 24, 24, 12)
+        pen.fill()
+        text(pen, x + w / 2, y + h - 18, view.L('인식적 주체성 유지 ✓', 'Own judgment kept ✓'), done, { size: 11, weight: 600, align: 'center', color: GREEN })
+      }
+    } else {
+      // 좁은 화면: 좌우 2단 구성
+      text(pen, x + 12, y + 48, view.L('내 말 3문장', '3 own sentences'), 0.95, { size: 11.5, weight: 600, color: TEAL })
+      const lines = [
+        [s1, view.L('1. BAX 발현 정리', '1. BAX summary')],
+        [s2, view.L('2. 대조군 한계', '2. Control limit')],
+        [s3, view.L('3. 검산 수치 확인', '3. Checked stats')],
+      ]
+      lines.forEach(([p, str], i) => {
+        if (p <= 0) return
+        const ly = y + 72 + i * 26
+        pen.fillStyle = rgba(MARK, 0.42 * p)
+        pen.beginPath()
+        pen.roundRect(x + 10, ly - 14, 146 * p, 20, 4)
+        pen.fill()
+        text(pen, x + 14, ly, str.slice(0, Math.max(1, Math.round(str.length * p))), p, { size: 11, weight: 600 })
+      })
+
+      if (rev > 0) {
+        const rx = x + 168
+        const rw = w - 178
+        pen.fillStyle = rgba(PURPLE, 0.1 * rev)
+        pen.strokeStyle = rgba(PURPLE, 0.45 * rev)
+        pen.lineWidth = 1.2
+        pen.beginPath()
+        pen.roundRect(rx, y + 36, rw, 84, 6)
+        pen.fill()
+        pen.stroke()
+        text(pen, rx + 8, y + 54, view.L('질문 수정 근거', 'Why revised'), rev, { size: 11, weight: 600, color: PURPLE })
+        text(pen, rx + 8, y + 74, view.L('초기 가설과 비교', 'Vs initial hyp.'), rev, { size: 11 })
+        text(pen, rx + 8, y + 92, view.L('용매 독성 조건 반영', 'Added solvent check'), rev, { size: 11 })
+        text(pen, rx + 8, y + 110, view.L('직접 기록 완성 ✓', 'Note complete ✓'), rev, { size: 11, weight: 600, color: GREEN })
+      }
+      // 하단 검증 요약
+      const done = phase(time, T_WIKI[1] - 0.5, T_WIKI[1] + 0.3)
+      if (done > 0) {
+        text(pen, x + w / 2, y + h - 12, view.L('원문, 검산 통과 자료만 내 말로 기록', 'Only verified inputs written in own words'), done, { size: 11, weight: 600, align: 'center', color: GREEN })
+      }
+    }
+  }
+
+  /* ---- 메인 그리기 ---- */
+
+  function paint(pen, time, view) {
+    const { W, H, note, raw, aiBox, gateBox, wiki, narrow } = P
+    pen.globalAlpha = 1
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    // 배경 연결선 (원본 -> AI, 초기 가설 -> 위키 비교)
+    const rawLink = phase(time, T_AI_OPEN[0], T_AI_OPEN[1]) * (1 - 0.7 * phase(time, T_AI_FOLD[0], T_AI_FOLD[1]))
+    if (!narrow) {
+      if (rawLink > 0.05) {
+        pen.strokeStyle = rgba(BLUE, 0.42 * rawLink)
+        pen.lineWidth = 1.4
+        pen.setLineDash([4, 3])
+        pen.beginPath()
+        pen.moveTo(raw[0] + raw[2], raw[1] + 30)
+        pen.quadraticCurveTo(raw[0] + raw[2] + 12, raw[1] - 30, aiBox[0], aiBox[1] + 148)
+        pen.stroke()
+        pen.setLineDash([])
+      }
+      // 초기 가설 -> 4단계 위키 비교 점선 (캔버스 상단 여백 안에서 부드럽게 연결)
+      const cmp = phase(time, T_WIKI[0] + 2.4, T_WIKI[1])
+      if (cmp > 0) {
+        pen.strokeStyle = rgba(PURPLE, 0.55 * cmp)
+        pen.lineWidth = 1.5
+        pen.setLineDash([4, 4])
+        pen.beginPath()
+        pen.moveTo(note[0] + note[2] / 2, note[1])
+        pen.quadraticCurveTo(W / 2, 2, wiki[0] + wiki[2] / 2, wiki[1])
+        pen.stroke()
+        pen.setLineDash([])
+      }
+    } else {
+      if (rawLink > 0.05) {
+        pen.strokeStyle = rgba(BLUE, 0.38 * rawLink)
+        pen.lineWidth = 1.3
+        pen.beginPath()
+        pen.moveTo(raw[0] + raw[2] / 2, raw[1] + raw[3])
+        pen.lineTo(raw[0] + raw[2] / 2, aiBox[1])
+        pen.stroke()
+      }
+    }
+
+    studentNote(pen, note, time, view)
+    rawSource(pen, raw, time, view)
+    aiDrawer(pen, aiBox, time, view)
+    verificationGates(pen, time, view)
+    wikiNote(pen, wiki, time, view)
+    movingCards(pen, time, view)
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 658] : [722, 476]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 6.4) return L('AI 창을 닫아 둔 상태에서 학생이 공책에 초기 가설 두 줄을 먼저 적는다. 모델의 답을 먼저 보고 판단이 기울어지는 자동화 편향을 막기 위해서다.', 'With the AI window closed, the student first writes two lines of initial hypotheses to prevent automation bias.')
+      if (time < 14.4) return L('개인정보를 지운 읽기 전용 원본 자료 옆에서 AI 에이전트가 출력 카드 세 장을 만든다. 확인 사실과 통계 초안 옆에 가짜 출처 카드도 함께 섞여 나온다.', 'Beside the read-only source stripped of personal data, the AI agent drafts three cards: a factual summary, a stats draft, and a fake citation with PII.')
+      if (time < 21.0) return L('출력 카드가 검증 관문을 통과한다. 원문 대조와 Python 검산을 거친 사실 카드와 통계 카드만 초록 관문을 지난다.', 'The draft cards enter the verification gates. Only the claim checked against the paper and the numbers recomputed in Python pass.')
+      if (time < 24.6) return L('가짜 DOI와 개인정보가 섞인 카드는 멈춤 신호 관문에서 즉시 차단된다.', 'The card carrying a fabricated DOI and personal data is blocked at the stop-signal gate.')
+      return L('AI 창을 접은 뒤 검증된 내용과 초기 가설을 비교해 내 말 세 문장과 질문 수정 근거를 위키 노트에 기록한다.', 'Closing the AI window, the student compares verified findings with the initial hypothesis and writes three sentences plus the revision rationale in their wiki note.')
+    },
+    alt: ({ L }) =>
+      L(
+        '1단계에서 AI 창이 닫힌 채 학생 노트에 내 가설 두 줄이 먼저 기록된다. 2단계에서 개인정보를 제거한 읽기 전용 원본 파일 옆에서 AI 에이전트가 출력 카드 세 장을 만든다. 3단계에서 원문 대조와 Python 검산을 통과한 두 장만 초록 관문을 지나고 가짜 출처와 개인정보 카드는 멈춤 신호 관문에서 차단된다. 4단계에서 AI 창을 접고 학생 위키 노트에 내 말 세 문장과 질문 수정 근거가 기록된다.',
+        'In step 1, with the AI window closed, the student pre-logs two hypothesis lines. In step 2, beside a read-only PII-stripped source, an AI agent creates three cards. In step 3, two cards pass the paper-check and Python-check gates while a fake DOI and PII card is blocked at the stop signal. In step 4, the AI window folds and the student writes three sentences in their own words plus the reason for revising the question in a wiki note.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

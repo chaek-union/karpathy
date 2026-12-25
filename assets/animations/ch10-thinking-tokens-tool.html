@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>생각할 토큰 전개와 Python 계산 분리</title>
+</head>
+<body>
+<noscript><img src="ch10-thinking-tokens-tool.png" alt="즉시 응답의 단일 통과 오답과 단계별 풀이 토큰 및 Python 실행의 정답 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 10장. 토큰으로 생각하는 시간과 코드 실행 도구의 분리.
+ *
+ * 상단에서는 10 mM 원액을 200 uM, 50 mL로 희석하는 문제를 고정 신경망 층에
+ * 한 번만 통과시켜 곧바로 출력하자 0.1 mL 오답이 나온다.
+ * 하단에서는 같은 층을 여러 번 통과하며 중간 풀이 토큰 3줄(단위 통일, C1V1=C2V2,
+ * Python 호출)을 종이에 펼친 뒤 Python 터미널이 200e-6 * 50 / 10e-3을 계산해
+ * 정확한 1.0 mL을 돌려준다.
+ */
+(() => {
+  const { clamp, mix, phase, flash } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const MONO = 'ui-monospace, Menlo, Consolas, monospace'
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  // 타임라인 (초)
+  const T_TOP_PASS = [2.2, 5.4]
+  const T_TOP_ERR = 5.6
+  const T_BOT_IN = 8.4
+  const T_STEP1 = [10.4, 13.8]
+  const T_STEP2 = [14.2, 17.8]
+  const T_STEP3 = [18.2, 21.6]
+  const T_PY_SEND = [21.6, 23.0]
+  const T_PY_RUN = [23.2, 25.8]
+  const T_ANS = [26.0, 28.2]
+  const END = 30
+
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 650 : 466
+
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [16, 12, 690, 150],
+        topProb: [28, 46, 152, 102],
+        topNet: [212, 46, 236, 102],
+        topAns: [498, 46, 194, 102],
+
+        botBox: [16, 174, 690, 278],
+        botProb: [28, 212, 132, 82],
+        botNet: [28, 312, 132, 124],
+        pad: [192, 212, 266, 224],
+        term: [484, 212, 208, 126],
+        botAns: [484, 354, 208, 82],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [12, 10, 326, 186],
+        topProb: [22, 42, 146, 68],
+        topNet: [182, 42, 146, 68],
+        topAns: [22, 124, 306, 60],
+
+        botBox: [12, 206, 326, 434],
+        botProb: [22, 238, 146, 66],
+        botNet: [182, 238, 146, 66],
+        pad: [22, 318, 306, 172],
+        term: [22, 504, 196, 124],
+        botAns: [228, 504, 100, 124],
+      }
+    }
+  }
+
+  /* ---- 기본 도형 도구 ---- */
+
+  function text(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${size}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function paper(pen, x, y, w, h, r = 5, blur = 9, fill = '#fff') {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.18)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = fill
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.16)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function zoneFrame(pen, [x, y, w, h], tint, strokeColor, alpha) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.fillStyle = `rgba(255,255,255,${0.55 * alpha})`
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 12)
+    pen.fill()
+    pen.strokeStyle = rgba(strokeColor, 0.35 * alpha)
+    pen.lineWidth = 1.2
+    pen.stroke()
+    // 왼쪽 강조 띠
+    pen.fillStyle = rgba(tint, 0.78 * alpha)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 10, 4, h - 20, 2)
+    pen.fill()
+    pen.restore()
+  }
+
+  /** 시약병 아이콘 */
+  function flask(pen, x, y, s, alpha) {
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(x, y)
+    pen.scale(s, s)
+    // 용액
+    pen.fillStyle = rgba(TEAL, 0.28)
+    pen.beginPath()
+    pen.moveTo(-8, 4)
+    pen.lineTo(8, 4)
+    pen.lineTo(11, 13)
+    pen.lineTo(-11, 13)
+    pen.closePath()
+    pen.fill()
+    // 플라스크 외곽
+    pen.strokeStyle = rgba(TEAL, 0.9)
+    pen.lineWidth = 1.6
+    pen.beginPath()
+    pen.moveTo(-4, -12)
+    pen.lineTo(4, -12)
+    pen.moveTo(-3.2, -12)
+    pen.lineTo(-3.2, -3)
+    pen.lineTo(-11, 13)
+    pen.lineTo(11, 13)
+    pen.lineTo(3.2, -3)
+    pen.lineTo(3.2, -12)
+    pen.stroke()
+    pen.restore()
+  }
+
+  /** 희석 문제 카드 */
+  function problemCard(pen, [x, y, w, h], alpha, compact, view) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    paper(pen, x, y, w, h, 6, 8)
+    // 상단 작은 바
+    pen.fillStyle = rgba(TEAL, 0.1)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 20, [6, 6, 0, 0])
+    pen.fill()
+    text(pen, x + 8, y + 14, view.L('희석 문제', 'Dilution task'), 0.95, { size: 11, weight: 600, color: TEAL })
+
+    if (compact) {
+      text(pen, x + 8, y + 36, '10 mM → 200 μM', 1, { size: 11, weight: 600, font: MONO })
+      text(pen, x + 8, y + 54, view.L('50 mL, V1 = ?', '50 mL, V1 = ?'), 0.9, { size: 11, font: MONO, color: TEAL })
+    } else {
+      flask(pen, x + 22, y + 58, 0.95, 1)
+      text(pen, x + 42, y + 44, '10 mM', 1, { size: 11.5, weight: 600, font: MONO })
+      text(pen, x + 42, y + 61, '→ 200 μM', 1, { size: 11.5, weight: 600, font: MONO, color: TEAL })
+      text(pen, x + 42, y + 81, '50 mL  V1=?', 0.92, { size: 11, font: MONO })
+    }
+    pen.restore()
+  }
+
+  /** 고정 신경망 층: cols x rows 노드와 연결선, 활성 파동 sweep (0~1) */
+  function neuralLayers(pen, [x, y, w, h], cols, rows, sweep, overload, label, badge, alpha) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    paper(pen, x, y, w, h, 6, 7, '#f8fafa')
+
+    const topPad = badge ? (P.narrow ? 28 : 32) : 14
+    const botPad = label ? 28 : 12
+    const innerH = Math.max(20, h - topPad - botPad)
+    const innerW = w - 28
+    const pts = []
+    for (let c = 0; c < cols; c++) {
+      const colPts = []
+      const cx = x + 14 + (cols === 1 ? innerW / 2 : (innerW * c) / (cols - 1))
+      for (let r = 0; r < rows; r++) {
+        const cy = y + topPad + (rows === 1 ? innerH / 2 : (innerH * r) / (rows - 1))
+        colPts.push([cx, cy])
+      }
+      pts.push(colPts)
+    }
+
+    // 연결 가중치 선
+    for (let c = 0; c < cols - 1; c++) {
+      const segProgress = sweep > 0 ? clamp((sweep * (cols - 1) - c) / 1.0) : 0
+      const segActive = sweep > 0 && sweep < 1 ? Math.exp(-Math.pow(sweep * (cols - 1) - (c + 0.5), 2) * 3.5) : 0
+      for (const [ax, ay] of pts[c]) {
+        for (const [bx, by] of pts[c + 1]) {
+          pen.strokeStyle = rgba(INK, 0.14)
+          pen.lineWidth = 0.9
+          pen.beginPath()
+          pen.moveTo(ax, ay)
+          pen.lineTo(bx, by)
+          pen.stroke()
+
+          if (segActive > 0.04) {
+            const col = overload && c === cols - 2 ? CORAL : DEEP
+            pen.strokeStyle = rgba(col, 0.55 * segActive)
+            pen.lineWidth = 1.6
+            pen.beginPath()
+            pen.moveTo(ax, ay)
+            pen.lineTo(mix(ax, bx, Math.min(1, segProgress + 0.35)), mix(ay, by, Math.min(1, segProgress + 0.35)))
+            pen.stroke()
+          }
+        }
+      }
+    }
+
+    // 노드
+    const nodeR = P.narrow ? 3.5 : 4.1
+    for (let c = 0; c < cols; c++) {
+      const colPos = c / Math.max(1, cols - 1)
+      const hit = sweep > 0 && sweep < 1 ? Math.exp(-Math.pow((sweep - colPos) * 4.2, 2)) : 0
+      const isOver = overload && c === cols - 1 && hit > 0.15
+      for (const [nx, ny] of pts[c]) {
+        if (hit > 0.05) {
+          pen.fillStyle = rgba(isOver ? CORAL : MARK, 0.65 * hit)
+          pen.beginPath()
+          pen.arc(nx, ny, nodeR + 3, 0, Math.PI * 2)
+          pen.fill()
+        }
+        pen.fillStyle = '#fff'
+        pen.strokeStyle = rgba(isOver ? CORAL : TEAL, 0.85)
+        pen.lineWidth = 1.4
+        pen.beginPath()
+        pen.arc(nx, ny, nodeR, 0, Math.PI * 2)
+        pen.fill()
+        pen.stroke()
+      }
+    }
+
+    if (badge) {
+      pen.fillStyle = rgba(TEAL, 0.13)
+      pen.beginPath()
+      pen.roundRect(x + 8, y + 4, w - 16, 17, 4)
+      pen.fill()
+      text(pen, x + w / 2, y + 16, badge, 0.95, { size: 11, weight: 600, align: 'center', color: TEAL })
+    }
+    if (label) {
+      text(pen, x + w / 2, y + h - 8, label, 0.84, { size: 11, align: 'center', color: INK })
+    }
+    pen.restore()
+  }
+
+  /** 이동하는 신호 알갱이 */
+  function sparkPath(pen, a, b, bend, t, color = DEEP) {
+    if (t <= 0 || t >= 1) return
+    const c = [(a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend]
+    const pt = (u) => [
+      (1 - u) ** 2 * a[0] + 2 * u * (1 - u) * c[0] + u * u * b[0],
+      (1 - u) ** 2 * a[1] + 2 * u * (1 - u) * c[1] + u * u * b[1],
+    ]
+    const e = phase(t, 0, 1)
+    for (let i = 0; i < 6; i++) {
+      const u = e - 0.045 * i
+      if (u < 0) break
+      const [px, py] = pt(u)
+      pen.fillStyle = rgba(color, 0.92 - 0.14 * i)
+      pen.beginPath()
+      pen.arc(px, py, 4.2 - 0.5 * i, 0, Math.PI * 2)
+      pen.fill()
+    }
+  }
+
+  /** 연결 곡선 */
+  function curve(pen, a, b, bend, color, width = 1.4, dash = []) {
+    const c = [(a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend]
+    pen.save()
+    pen.strokeStyle = color
+    pen.lineWidth = width
+    pen.setLineDash(dash)
+    pen.beginPath()
+    pen.moveTo(a[0], a[1])
+    pen.quadraticCurveTo(c[0], c[1], b[0], b[1])
+    pen.stroke()
+    pen.restore()
+  }
+
+  /** X / 체크 원형 도장 */
+  function stamp(pen, x, y, r, ok, progress) {
+    if (progress <= 0) return
+    const s = 1 + 0.25 * (1 - progress) * Math.sin(progress * Math.PI)
+    pen.save()
+    pen.globalAlpha *= progress
+    pen.translate(x, y)
+    pen.scale(s, s)
+    pen.fillStyle = rgba(ok ? GREEN : CORAL, 1)
+    pen.beginPath()
+    pen.arc(0, 0, r, 0, Math.PI * 2)
+    pen.fill()
+    pen.strokeStyle = '#fff'
+    pen.lineWidth = 2.4
+    pen.lineCap = 'round'
+    pen.lineJoin = 'round'
+    pen.beginPath()
+    if (ok) {
+      pen.moveTo(-r * 0.42, 0.5)
+      pen.lineTo(-r * 0.1, r * 0.36)
+      pen.lineTo(r * 0.44, -r * 0.34)
+    } else {
+      pen.moveTo(-r * 0.36, -r * 0.36)
+      pen.lineTo(r * 0.36, r * 0.36)
+      pen.moveTo(r * 0.36, -r * 0.36)
+      pen.lineTo(-r * 0.36, r * 0.36)
+    }
+    pen.stroke()
+    pen.restore()
+  }
+
+  /** 상단 오답 카드 */
+  function wrongAnswerCard(pen, [x, y, w, h], appear, pop, view) {
+    if (appear <= 0) return
+    pen.save()
+    pen.globalAlpha *= appear
+    const shake = pop > 0 && pop < 1 ? Math.sin(pop * Math.PI * 5) * 3 * (1 - pop) : 0
+    paper(pen, x + shake, y, w, h, 6, 9)
+    // 붉은 테두리 강조
+    if (pop > 0) {
+      pen.strokeStyle = rgba(CORAL, 0.72 * pop)
+      pen.lineWidth = 1.6
+      pen.beginPath()
+      pen.roundRect(x + shake, y, w, h, 6)
+      pen.stroke()
+    }
+    if (!P.narrow) {
+      text(pen, x + shake + 14, y + 22, view.L('즉시 출력 (1토큰)', 'Direct output (1 token)'), 0.85, { size: 11.5, weight: 600, color: CORAL })
+      // 틀린 숫자
+      if (pop > 0) {
+        pen.fillStyle = rgba(CORAL, 0.11 * pop)
+        pen.beginPath()
+        pen.roundRect(x + shake + 14, y + 32, 108, 36, 6)
+        pen.fill()
+        text(pen, x + shake + 68, y + 57, '0.1 mL', pop, { size: 19, weight: 600, align: 'center', color: CORAL, font: MONO })
+        stamp(pen, x + shake + 154, y + 50, 15, false, pop)
+        text(pen, x + shake + 14, y + 88, view.L('단위 자릿수 압축 오류', 'Compressed unit error'), pop * 0.9, { size: 11, color: CORAL })
+      } else {
+        text(pen, x + shake + 14, y + 58, '...', 0.4, { size: 16, font: MONO })
+      }
+    } else {
+      text(pen, x + shake + 14, y + 24, view.L('즉시 출력', 'Direct out'), 0.85, { size: 11.5, weight: 600, color: CORAL })
+      if (pop > 0) {
+        pen.fillStyle = rgba(CORAL, 0.11 * pop)
+        pen.beginPath()
+        pen.roundRect(x + shake + 102, y + 11, 92, 34, 6)
+        pen.fill()
+        text(pen, x + shake + 148, y + 34, '0.1 mL', pop, { size: 17, weight: 600, align: 'center', color: CORAL, font: MONO })
+        stamp(pen, x + shake + 216, y + 28, 13, false, pop)
+        text(pen, x + shake + 14, y + 48, view.L('단위 압축 오류', 'Unit slip'), pop * 0.9, { size: 11, color: CORAL })
+      }
+    }
+    pen.restore()
+  }
+
+  /** 풀이 종이 (단계별 토큰 3줄) */
+  function scratchpad(pen, [x, y, w, h], time, appear, view) {
+    if (appear <= 0) return
+    pen.save()
+    pen.globalAlpha *= appear
+    paper(pen, x, y, w, h, 6, 10)
+
+    // 상단 노트 띠 + 링
+    pen.fillStyle = rgba(TEAL, 0.1)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 28, [6, 6, 0, 0])
+    pen.fill()
+    for (let i = 0; i < 6; i++) {
+      const rx = x + 22 + ((w - 44) * i) / 5
+      pen.fillStyle = '#e9eeee'
+      pen.strokeStyle = rgba(INK, 0.25)
+      pen.lineWidth = 0.8
+      pen.beginPath()
+      pen.arc(rx, y + 5, 3, 0, Math.PI * 2)
+      pen.fill()
+      pen.stroke()
+    }
+    text(pen, x + 12, y + 22, view.L('풀이 종이 (중간 단계 토큰)', 'Scratchpad (thinking tokens)'), 0.95, { size: 11.5, weight: 600, color: TEAL })
+
+    // 줄선
+    const rowY = P.narrow ? [y + 52, y + 98, y + 144] : [y + 62, y + 118, y + 174]
+    const rowH = P.narrow ? 38 : 46
+    for (let i = 0; i < 3; i++) {
+      pen.strokeStyle = 'rgba(38,56,58,0.1)'
+      pen.lineWidth = 0.8
+      pen.beginPath()
+      pen.moveTo(x + 10, rowY[i] + rowH - 12)
+      pen.lineTo(x + w - 10, rowY[i] + rowH - 12)
+      pen.stroke()
+    }
+
+    const steps = [
+      {
+        t0: T_STEP1[0] + 1.0, t1: T_STEP1[1],
+        num: '1', col: BLUE,
+        title: view.L('단위 통일', 'Match units'),
+        expr: '10 mM = 10,000 μM',
+      },
+      {
+        t0: T_STEP2[0] + 1.1, t1: T_STEP2[1],
+        num: '2', col: GREEN,
+        title: 'C1V1 = C2V2',
+        expr: 'V1 = 200 × 50 / 10,000',
+      },
+      {
+        t0: T_STEP3[0] + 1.0, t1: T_STEP3[1],
+        num: '3', col: PURPLE,
+        title: view.L('Python 호출', 'Call Python'),
+        expr: '200e-6 * 50 / 10e-3',
+      },
+    ]
+
+    steps.forEach((st, i) => {
+      const p = phase(time, st.t0, st.t1)
+      if (p <= 0) return
+      const ry = rowY[i]
+      // 지금 적는 중 노란 형광
+      const writing = phase(time, st.t0 - 0.1, st.t0 + 0.25) * (1 - phase(time, st.t1 + 0.1, st.t1 + 0.6))
+      if (writing > 0.02) {
+        pen.fillStyle = rgba(MARK, 0.55 * writing)
+        pen.beginPath()
+        pen.roundRect(x + 8, ry - 16, (w - 16) * p, rowH - 2, 5)
+        pen.fill()
+      }
+
+      // 번호 배지
+      pen.fillStyle = rgba(st.col, p)
+      pen.beginPath()
+      pen.roundRect(x + 12, ry - 11, 20, 20, 10)
+      pen.fill()
+      text(pen, x + 22, ry + 3, st.num, p, { size: 11.5, weight: 600, align: 'center', color: [255, 255, 255] })
+
+      if (!P.narrow) {
+        text(pen, x + 40, ry + 2, st.title, p, { size: 12, weight: 600, color: st.col })
+        // 타이핑하듯 드러나는 수식
+        const chars = Math.max(1, Math.round(st.expr.length * p))
+        text(pen, x + 40, ry + 21, st.expr.slice(0, chars), p, { size: 11.5, font: MONO, color: INK })
+      } else {
+        text(pen, x + 38, ry + 2, st.title, p, { size: 11.5, weight: 600, color: st.col })
+        const chars = Math.max(1, Math.round(st.expr.length * p))
+        text(pen, x + 38, ry + 18, st.expr.slice(0, chars), p, { size: 11, font: MONO, color: INK })
+      }
+    })
+
+    pen.restore()
+  }
+
+  /** Python 코드 터미널 창 */
+  function terminal(pen, [x, y, w, h], time, appear, view) {
+    if (appear <= 0) return
+    pen.save()
+    pen.globalAlpha *= appear
+    // 어두운 잉크색 터미널 몸통
+    paper(pen, x, y, w, h, 7, 10, '#26383a')
+
+    // 상단 창 제목줄
+    pen.fillStyle = '#1d2b2d'
+    pen.beginPath()
+    pen.roundRect(x, y, w, 24, [7, 7, 0, 0])
+    pen.fill()
+    ;[CORAL, MARK, GREEN].forEach((c, i) => {
+      pen.fillStyle = rgba(c, 0.9)
+      pen.beginPath()
+      pen.arc(x + 12 + i * 11, y + 12, 3.2, 0, Math.PI * 2)
+      pen.fill()
+    })
+    text(pen, x + w - 10, y + 16, view.L('Python 터미널', 'Python shell'), 0.9, { size: 11, weight: 600, align: 'right', color: [220, 232, 232] })
+
+    const cmdP = phase(time, T_PY_SEND[1] - 0.3, T_PY_RUN[0] + 0.7)
+    const runSweep = phase(time, T_PY_RUN[0] + 0.5, T_PY_RUN[1] - 0.4)
+    const outP = phase(time, T_PY_RUN[1] - 0.4, T_PY_RUN[1] + 0.35)
+
+    // 프롬프트
+    const cmdFull = P.narrow ? '200e-6*50/10e-3' : '200e-6 * 50 / 10e-3'
+    text(pen, x + 10, y + 48, '>>>', 0.85, { size: 11.5, weight: 600, font: MONO, color: MARK })
+    if (cmdP > 0) {
+      const shown = cmdFull.slice(0, Math.max(1, Math.round(cmdFull.length * cmdP)))
+      text(pen, x + 36, y + 48, shown, 1, { size: 11, font: MONO, color: [244, 248, 248] })
+    }
+
+    // 실행 스캔 바
+    if (runSweep > 0 && runSweep < 1) {
+      const bw = w - 20
+      pen.fillStyle = rgba(MARK, 0.25)
+      pen.beginPath()
+      pen.roundRect(x + 10, y + 60, bw, 6, 3)
+      pen.fill()
+      pen.fillStyle = rgba(MARK, 0.95)
+      pen.beginPath()
+      pen.roundRect(x + 10, y + 60, bw * runSweep, 6, 3)
+      pen.fill()
+    } else if (outP > 0) {
+      // 결과 행 하이라이트
+      const glow = flash(time, T_PY_RUN[1] - 0.3, 1.4)
+      pen.fillStyle = rgba(GREEN, 0.22 + 0.3 * glow)
+      pen.beginPath()
+      pen.roundRect(x + 10, y + 72, w - 20, 32, 5)
+      pen.fill()
+      text(pen, x + 18, y + 93, '1.0', outP, { size: 16, weight: 600, font: MONO, color: [152, 236, 214] })
+      text(pen, x + 64, y + 92, '# mL', outP * 0.8, { size: 11.5, font: MONO, color: [188, 206, 206] })
+    } else {
+      text(pen, x + 12, y + 84, view.L('대기 중...', 'Waiting...'), 0.45, { size: 11, font: MONO, color: [200, 214, 214] })
+    }
+    pen.restore()
+  }
+
+  /** 하단 최종 정답 카드 */
+  function correctAnswerCard(pen, [x, y, w, h], appear, pop, view) {
+    if (appear <= 0) return
+    pen.save()
+    pen.globalAlpha *= appear
+    paper(pen, x, y, w, h, 6, 9)
+    if (pop > 0) {
+      pen.strokeStyle = rgba(GREEN, 0.8 * pop)
+      pen.lineWidth = 1.8
+      pen.beginPath()
+      pen.roundRect(x, y, w, h, 6)
+      pen.stroke()
+    }
+    if (!P.narrow) {
+      text(pen, x + 14, y + 21, view.L('최종 답', 'Final answer'), 0.9, { size: 11.5, weight: 600, color: GREEN })
+      if (pop > 0) {
+        pen.fillStyle = rgba(GREEN, 0.12 * pop)
+        pen.beginPath()
+        pen.roundRect(x + 14, y + 30, 114, 38, 6)
+        pen.fill()
+        text(pen, x + 71, y + 56, '1.0 mL', pop, { size: 19, weight: 600, align: 'center', color: GREEN, font: MONO })
+        stamp(pen, x + 166, y + 49, 15, true, pop)
+      } else {
+        text(pen, x + 14, y + 52, '—', 0.35, { size: 16, font: MONO })
+      }
+    } else {
+      text(pen, x + w / 2, y + 22, view.L('최종 답', 'Answer'), 0.9, { size: 11.5, weight: 600, align: 'center', color: GREEN })
+      if (pop > 0) {
+        stamp(pen, x + w / 2, y + 54, 15, true, pop)
+        pen.fillStyle = rgba(GREEN, 0.12 * pop)
+        pen.beginPath()
+        pen.roundRect(x + 10, y + 78, w - 20, 32, 6)
+        pen.fill()
+        text(pen, x + w / 2, y + 99, '1.0 mL', pop, { size: 15, weight: 600, align: 'center', color: GREEN, font: MONO })
+      } else {
+        text(pen, x + w / 2, y + 70, '—', 0.35, { size: 15, align: 'center', font: MONO })
+      }
+    }
+    pen.restore()
+  }
+
+  /* ---- 메인 그리기 ---- */
+
+  function paint(pen, time, view) {
+    const { W, H, narrow, topBox, topProb, topNet, topAns, botBox, botProb, botNet, pad, term, botAns } = P
+    pen.globalAlpha = 1
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    /* ==== 상단: 즉시 응답 (단일 통과) ==== */
+    const topIn = phase(time, 0, 0.9)
+    zoneFrame(pen, topBox, CORAL, CORAL, topIn)
+    text(pen, topBox[0] + 16, topBox[1] + 22, view.L('즉시 응답 (고정 층 1회 통과)', 'Direct answer (single fixed pass)'), topIn, { size: 12.5, weight: 600, color: CORAL })
+
+    // 연결선 (상단)
+    if (!narrow) {
+      const pOut = [topProb[0] + topProb[2], topProb[1] + topProb[3] / 2]
+      const nIn = [topNet[0], topNet[1] + topNet[3] / 2]
+      const nOut = [topNet[0] + topNet[2], topNet[1] + topNet[3] / 2]
+      const aIn = [topAns[0], topAns[1] + topAns[3] / 2]
+      curve(pen, pOut, nIn, 0, rgba(INK, 0.35 * topIn), 1.4)
+      curve(pen, nOut, aIn, 0, rgba(CORAL, 0.45 * topIn), 1.4)
+
+      sparkPath(pen, pOut, nIn, 0, (time - 1.5) / 0.8, DEEP)
+      sparkPath(pen, nOut, aIn, 0, (time - T_TOP_PASS[1] + 0.1) / 0.6, CORAL)
+    } else {
+      const pOut = [topProb[0] + topProb[2], topProb[1] + topProb[3] / 2]
+      const nIn = [topNet[0], topNet[1] + topNet[3] / 2]
+      const nOut = [topNet[0] + topNet[2] / 2, topNet[1] + topNet[3]]
+      const aIn = [topAns[0] + topAns[2] * 0.72, topAns[1]]
+      curve(pen, pOut, nIn, 0, rgba(INK, 0.35 * topIn), 1.3)
+      curve(pen, nOut, aIn, 0, rgba(CORAL, 0.45 * topIn), 1.3)
+      sparkPath(pen, pOut, nIn, 0, (time - 1.5) / 0.8, DEEP)
+      sparkPath(pen, nOut, aIn, 0, (time - T_TOP_PASS[1] + 0.1) / 0.6, CORAL)
+    }
+
+    const topSweep = time >= T_TOP_PASS[0] && time <= T_TOP_PASS[1] ? (time - T_TOP_PASS[0]) / (T_TOP_PASS[1] - T_TOP_PASS[0]) : 0
+    problemCard(pen, topProb, topIn, narrow, view)
+    neuralLayers(
+      pen, topNet, 4, narrow ? 3 : 4, topSweep, true,
+      narrow ? '' : view.L('고정 신경망 층 (계산 한계)', 'Fixed neural layers (cap)'),
+      narrow ? view.L('고정 층 1회', 'Fixed 1 pass') : '',
+      topIn
+    )
+    const errPop = phase(time, T_TOP_ERR, T_TOP_ERR + 0.55)
+    wrongAnswerCard(pen, topAns, topIn, errPop, view)
+
+    /* ==== 하단: 단계별 풀이 + Python ==== */
+    const botIn = phase(time, T_BOT_IN, T_BOT_IN + 0.9)
+    if (botIn <= 0) return
+
+    zoneFrame(pen, botBox, TEAL, TEAL, botIn)
+    text(pen, botBox[0] + 16, botBox[1] + 22, view.L('단계별 풀이 토큰 + Python 실행', 'Step tokens + Python execution'), botIn, { size: 12.5, weight: 600, color: TEAL })
+
+    // 현재 단계 판정 (1, 2, 3)
+    let botSweep = 0
+    let passLabel = view.L('같은 층 반복', 'Same layers')
+    if (time >= T_STEP1[0] && time < T_STEP1[1]) {
+      botSweep = clamp((time - T_STEP1[0]) / 1.4)
+      passLabel = view.L('1회 통과', 'Pass 1')
+    } else if (time >= T_STEP2[0] && time < T_STEP2[1]) {
+      botSweep = clamp((time - (T_STEP2[0] + 0.4)) / 1.4)
+      passLabel = view.L('2회 통과', 'Pass 2')
+    } else if (time >= T_STEP3[0] && time < T_STEP3[1]) {
+      botSweep = clamp((time - (T_STEP3[0] + 0.4)) / 1.4)
+      passLabel = view.L('3회 통과', 'Pass 3')
+    } else if (time >= T_STEP3[1]) {
+      passLabel = view.L('3회 분산 완료', '3 passes done')
+    }
+
+    // 하단 연결선 & 어텐션 되읽기 호
+    if (!narrow) {
+      // 문제 -> 층
+      curve(pen, [botProb[0] + botProb[2] / 2, botProb[1] + botProb[3]], [botNet[0] + botNet[2] / 2, botNet[1]], 0, rgba(INK, 0.35 * botIn), 1.3)
+      // 층 -> 풀이 종이 3줄
+      const netR = [botNet[0] + botNet[2], botNet[1] + botNet[3] / 2]
+      const padRows = [pad[1] + 62, pad[1] + 118, pad[1] + 174]
+      padRows.forEach((ry, i) => {
+        const show = phase(time, [T_STEP1[0], T_STEP2[0], T_STEP3[0]][i], [T_STEP1[0], T_STEP2[0], T_STEP3[0]][i] + 0.6)
+        curve(pen, netR, [pad[0], ry], i === 0 ? -0.15 : i === 2 ? 0.15 : 0, rgba(TEAL, 0.35 * show), 1.2)
+      })
+      // 어텐션 되읽기 점선 (종이 앞줄 -> 층)
+      const fb2 = phase(time, T_STEP2[0] - 0.1, T_STEP2[0] + 0.7) * (1 - phase(time, T_STEP2[1], T_STEP2[1] + 0.4))
+      if (fb2 > 0) {
+        curve(pen, [pad[0], padRows[0]], [botNet[0] + botNet[2], botNet[1] + 24], 0.28, rgba(DEEP, 0.85 * fb2), 1.8, [4, 3])
+        sparkPath(pen, [pad[0], padRows[0]], [botNet[0] + botNet[2], botNet[1] + 24], 0.28, (time - T_STEP2[0] + 0.1) / 0.65, DEEP)
+      }
+      const fb3 = phase(time, T_STEP3[0] - 0.1, T_STEP3[0] + 0.7) * (1 - phase(time, T_STEP3[1], T_STEP3[1] + 0.4))
+      if (fb3 > 0) {
+        curve(pen, [pad[0], padRows[1]], [botNet[0] + botNet[2], botNet[1] + 34], 0.22, rgba(DEEP, 0.85 * fb3), 1.8, [4, 3])
+        sparkPath(pen, [pad[0], padRows[1]], [botNet[0] + botNet[2], botNet[1] + 34], 0.22, (time - T_STEP3[0] + 0.1) / 0.65, DEEP)
+      }
+      // 층 -> 각 줄 쓰기 불꽃
+      sparkPath(pen, netR, [pad[0], padRows[0]], -0.15, (time - (T_STEP1[0] + 0.7)) / 0.6, BLUE)
+      sparkPath(pen, netR, [pad[0], padRows[1]], 0, (time - (T_STEP2[0] + 0.8)) / 0.6, GREEN)
+      sparkPath(pen, netR, [pad[0], padRows[2]], 0.15, (time - (T_STEP3[0] + 0.7)) / 0.6, PURPLE)
+
+      // 풀이 3줄 -> Python 터미널
+      const p3Out = [pad[0] + pad[2], padRows[2]]
+      const tIn = [term[0], term[1] + 48]
+      const pyReady = phase(time, T_PY_SEND[0], T_PY_SEND[0] + 0.5)
+      curve(pen, p3Out, tIn, -0.12, rgba(PURPLE, 0.55 * pyReady), 1.6)
+      sparkPath(pen, p3Out, tIn, -0.12, (time - T_PY_SEND[0]) / (T_PY_SEND[1] - T_PY_SEND[0]), PURPLE)
+
+      // Python 터미널 -> 최종 답
+      const tOut = [term[0] + term[2] / 2, term[1] + term[3]]
+      const aTop = [botAns[0] + botAns[2] / 2, botAns[1]]
+      const ansReady = phase(time, T_ANS[0], T_ANS[0] + 0.5)
+      curve(pen, tOut, aTop, 0, rgba(GREEN, 0.65 * ansReady), 1.8)
+      sparkPath(pen, tOut, aTop, 0, (time - T_ANS[0]) / 0.8, GREEN)
+    } else {
+      // 좁은 화면 연결선
+      curve(pen, [botProb[0] + botProb[2], botProb[1] + botProb[3] / 2], [botNet[0], botNet[1] + botNet[3] / 2], 0, rgba(INK, 0.35 * botIn), 1.3)
+      curve(pen, [botNet[0] + botNet[2] / 2, botNet[1] + botNet[3]], [pad[0] + pad[2] * 0.68, pad[1]], 0, rgba(TEAL, 0.45 * botIn), 1.3)
+      const pyReady = phase(time, T_PY_SEND[0], T_PY_SEND[0] + 0.5)
+      curve(pen, [pad[0] + 100, pad[1] + pad[3]], [term[0] + 100, term[1]], 0, rgba(PURPLE, 0.55 * pyReady), 1.5)
+      sparkPath(pen, [pad[0] + 100, pad[1] + pad[3]], [term[0] + 100, term[1]], 0, (time - T_PY_SEND[0]) / (T_PY_SEND[1] - T_PY_SEND[0]), PURPLE)
+      const ansReady = phase(time, T_ANS[0], T_ANS[0] + 0.5)
+      curve(pen, [term[0] + term[2], term[1] + term[3] / 2], [botAns[0], botAns[1] + botAns[3] / 2], 0, rgba(GREEN, 0.65 * ansReady), 1.6)
+      sparkPath(pen, [term[0] + term[2], term[1] + term[3] / 2], [botAns[0], botAns[1] + botAns[3] / 2], 0, (time - T_ANS[0]) / 0.8, GREEN)
+    }
+
+    problemCard(pen, botProb, botIn, true, view)
+    neuralLayers(
+      pen, botNet, 4, 3, botSweep, false,
+      narrow ? '' : view.L('작은 연산으로 나눔', 'Split into steps'),
+      passLabel,
+      botIn
+    )
+    scratchpad(pen, pad, time, botIn, view)
+
+    const termAppear = phase(time, T_STEP3[0] + 0.5, T_STEP3[0] + 1.3)
+    terminal(pen, term, time, Math.max(0.32 * botIn, termAppear), view)
+
+    const ansPop = phase(time, T_ANS[0] + 0.5, T_ANS[1])
+    correctAnswerCard(pen, botAns, botIn, ansPop, view)
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 650] : [722, 466]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 2.2) return L('10 mM 원액을 희석해 200 μM 용액 50 mL를 만드는 문제다.', 'A dilution task asks how much 10 mM stock makes 50 mL of 200 μM solution.')
+      if (time < 8.4) return L('토큰 하나마다 통과하는 신경망 층의 계산량은 고정되어 있다. 첫 토큰에서 답을 곧바로 출력하면 단위 환산과 곱셈이 겹쳐 0.1 mL 오답이 나온다.', 'Each output token passes through a fixed number of layers. Demanding the answer on the first token compresses every step and yields the wrong value, 0.1 mL.')
+      if (time < 14.2) return L('아래에서는 같은 신경망 층을 여러 번 통과하며 중간 풀이를 종이에 펼친다. 먼저 10 mM을 10,000 μM로 통일한다.', 'Below, the model passes through the same layers step by step onto a scratchpad. First it converts 10 mM into 10,000 μM.')
+      if (time < 21.6) return L('방금 적은 중간 토큰을 다시 읽고 희석 공식 C1V1 = C2V2를 세운다. 이어서 정확한 사칙연산은 Python 도구에 넘긴다.', 'Reading back its earlier tokens, the model sets up C1V1 = C2V2 and hands the arithmetic to Python.')
+      if (time < 26.0) return L('Python 터미널이 200e-6 * 50 / 10e-3 식을 직접 계산해 1.0을 반환한다.', 'The Python shell evaluates 200e-6 * 50 / 10e-3 directly and returns 1.0.')
+      return L('중간 토큰으로 풀이 절차를 나누고 수치 계산은 코드 실행에 맡기면 정확한 1.0 mL에 도달한다.', 'Splitting the procedure across thinking tokens and running arithmetic in code reaches the exact answer, 1.0 mL.')
+    },
+    alt: ({ L }) =>
+      L(
+        '위쪽에서는 10 mM을 200 μM 50 mL로 희석하는 문제가 고정 신경망 층을 한 번 통과해 곧바로 0.1 mL 오답을 낸다. 아래쪽에서는 같은 층을 세 번 통과하며 단위 통일, C1V1=C2V2, Python 호출 세 줄을 풀이 종이에 펼치고 Python 터미널이 200e-6 * 50 / 10e-3을 계산해 정확한 1.0 mL를 완성한다.',
+        'At top, a 10 mM to 200 μM in 50 mL dilution problem passes once through fixed layers and outputs the wrong answer 0.1 mL. Below, three thinking-token lines (unit conversion, C1V1=C2V2, Python call) unfold on a scratchpad, and a Python shell computes 200e-6 * 50 / 10e-3 to return the exact 1.0 mL.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

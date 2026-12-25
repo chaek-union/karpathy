@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RLVR 자동 채점 속도와 생명과학 wet lab 실험 시간차</title>
+</head>
+<body>
+<noscript><img src="ch11-rlvr-grading-loop.png" alt="RLVR 자동 채점의 밀리초 반복과 생명과학 wet lab 세포 배양 실험의 주 단위 검증 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 11장. RLVR 자동 채점 루프 대 생명과학 wet lab 실험 검증 시간차.
+ *
+ * 왼쪽(RLVR: 수학, 코드)에서는 풀이 카드가 쉼 없이 나오고 자동 채점기가 밀리초 단위로
+ * O와 X를 판정한다. 맞은 경로의 신경망 가중치 선이 점점 두꺼워지며 시도 횟수가 480회까지
+ * 빠르게 올라간다.
+ * 오른쪽(생명과학 wet lab)에서는 가설 1건이 세포 배양 접시로 들어가 달력이 주 단위로 천천히
+ * 넘어가고 배양 조건 흔들림을 거쳐 6주 뒤에 실측 결과 1건이 얻어진다.
+ */
+(() => {
+  const { clamp, mix, phase, flash, seeded } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const MONO = 'ui-monospace, Menlo, Consolas, monospace'
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  const T_START = 2.6
+  const T_PIPETTE = [4.5, 9.2]
+  const T_DRIFT = [11.0, 22.0]
+  const T_WET_OUT = [23.5, 27.6]
+  const T_SUM = 27.5
+  const END = 32
+
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 660 : 470
+    const rng = seeded(11)
+
+    // 세포 16개의 결정론적 배치 (접시 내부)
+    const cells = []
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2 + rng() * 0.35
+      const rad = i < 5 ? 0.28 + rng() * 0.16 : 0.56 + rng() * 0.24
+      cells.push({
+        dx: Math.cos(ang) * rad,
+        dy: Math.sin(ang) * rad,
+        r: 4.8 + rng() * 2.4,
+        phase: rng() * 6.28,
+        respond: i % 3 !== 0, // 일부는 불완전 억제
+        driftAmp: 0.7 + rng() * 0.6,
+      })
+    }
+
+    // RLVR 풀이 카드 시퀀스 (끝 시각까지 계속 이어지게 46장 생성)
+    const cards = []
+    const snippets = ['x = 4', 'sum()', 'n + 1', 'ok()', 'f(2)', 'len=8']
+    for (let i = 0; i < 46; i++) {
+      const t0 = T_START + 0.15 + i * 0.65
+      const progress = Math.min(1, i / 36)
+      // 초반에는 오답이 많다가 가중치가 두꺼워질수록 정답 비율 상승
+      const ok = rng() < mix(0.32, 0.92, progress)
+      cards.push({ t0, ok, text: snippets[i % snippets.length], lane: i % 3 })
+    }
+
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font, cells, cards,
+        leftBox: [16, 12, 338, 392],
+        net: [32, 50, 306, 114],
+        deck: [32, 186, 86, 108],
+        grader: [194, 186, 144, 108],
+        leftStat: [32, 312, 306, 78],
+
+        rightBox: [368, 12, 338, 392],
+        hyp: [384, 50, 174, 80],
+        cal: [574, 50, 116, 80],
+        dish: [452, 224, 56], // cx, cy, r
+        driftNote: [524, 166, 166, 118],
+        rightStat: [384, 312, 306, 78],
+
+        bar: [16, 414, 690, 44],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font, cells, cards,
+        leftBox: [12, 10, 326, 286],
+        net: [22, 44, 152, 104],
+        deck: null,
+        grader: [198, 44, 130, 104],
+        leftStat: [22, 212, 306, 72],
+
+        rightBox: [12, 306, 326, 292],
+        hyp: [22, 338, 176, 62],
+        cal: [210, 338, 118, 62],
+        dish: [76, 452, 38],
+        driftNote: [132, 410, 196, 88],
+        rightStat: [22, 520, 306, 68],
+
+        bar: [12, 608, 326, 42],
+      }
+    }
+  }
+
+  function text(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${size}px ${font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function paper(pen, x, y, w, h, r = 5, blur = 9, fill = '#fff') {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.18)'
+    pen.shadowBlur = blur
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = fill
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = 'rgba(38,56,58,0.16)'
+    pen.lineWidth = 0.8
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, r)
+    pen.stroke()
+  }
+
+  function zoneFrame(pen, [x, y, w, h], tint, alpha) {
+    pen.save()
+    pen.fillStyle = `rgba(255,255,255,${0.56 * alpha})`
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 12)
+    pen.fill()
+    pen.strokeStyle = rgba(tint, 0.36 * alpha)
+    pen.lineWidth = 1.2
+    pen.stroke()
+    pen.fillStyle = rgba(tint, 0.82 * alpha)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 10, 4, h - 20, 2)
+    pen.fill()
+    pen.restore()
+  }
+
+  function badge(pen, x, y, str, color, align = 'right') {
+    pen.save()
+    pen.font = `600 11px ${P.font}`
+    const tw = pen.measureText(str).width + 16
+    const bx = align === 'right' ? x - tw : x
+    pen.fillStyle = rgba(color, 0.14)
+    pen.beginPath()
+    pen.roundRect(bx, y - 13, tw, 20, 10)
+    pen.fill()
+    text(pen, bx + tw / 2, y + 1, str, 1, { size: 11, weight: 600, align: 'center', color })
+    pen.restore()
+  }
+
+  /** 학습 중인 신경망: 정답 경로 가중치 선이 점점 두꺼워짐 */
+  function policyNetwork(pen, [x, y, w, h], trainLevel, rewardFlash, view) {
+    paper(pen, x, y, w, h, 6, 7, '#f8fafa')
+    const cols = 3
+    const rows = [3, 4, 3]
+    const pts = []
+    for (let c = 0; c < cols; c++) {
+      const colPts = []
+      const cx = x + 22 + ((w - 44) * c) / (cols - 1)
+      for (let r = 0; r < rows[c]; r++) {
+        const cy = y + 18 + ((h - 44) * r) / (rows[c] - 1)
+        colPts.push([cx, cy])
+      }
+      pts.push(colPts)
+    }
+
+    // 정답 경로 인덱스: (0,1)->(1,1)->(2,1) 및 (0,0)->(1,1)->(2,0)
+    const isWin = (c, r1, r2) => (c === 0 && r1 === 1 && r2 === 1) || (c === 1 && r1 === 1 && r2 === 1) || (c === 0 && r1 === 0 && r2 === 1) || (c === 1 && r1 === 1 && r2 === 0)
+
+    for (let c = 0; c < cols - 1; c++) {
+      for (let r1 = 0; r1 < rows[c]; r1++) {
+        for (let r2 = 0; r2 < rows[c + 1]; r2++) {
+          const [ax, ay] = pts[c][r1]
+          const [bx, by] = pts[c + 1][r2]
+          const win = isWin(c, r1, r2)
+          if (win) {
+            const lw = mix(1.2, 4.8, trainLevel)
+            if (rewardFlash > 0.05) {
+              pen.strokeStyle = rgba(MARK, 0.7 * rewardFlash)
+              pen.lineWidth = lw + 3.5
+              pen.beginPath()
+              pen.moveTo(ax, ay)
+              pen.lineTo(bx, by)
+              pen.stroke()
+            }
+            pen.strokeStyle = rgba(GREEN, mix(0.35, 0.95, trainLevel))
+            pen.lineWidth = lw
+          } else {
+            pen.strokeStyle = rgba(INK, mix(0.24, 0.08, trainLevel))
+            pen.lineWidth = mix(1.0, 0.65, trainLevel)
+          }
+          pen.beginPath()
+          pen.moveTo(ax, ay)
+          pen.lineTo(bx, by)
+          pen.stroke()
+        }
+      }
+    }
+
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows[c]; r++) {
+        const [nx, ny] = pts[c][r]
+        const hot = (c === 1 && r === 1) || (c === 2 && (r === 0 || r === 1)) || (c === 0 && (r === 0 || r === 1))
+        pen.fillStyle = hot && trainLevel > 0.1 ? rgba(GREEN, mix(0.15, 0.9, trainLevel)) : '#fff'
+        pen.strokeStyle = rgba(hot ? TEAL : INK, 0.75)
+        pen.lineWidth = 1.4
+        pen.beginPath()
+        pen.arc(nx, ny, 4.6, 0, Math.PI * 2)
+        pen.fill()
+        pen.stroke()
+      }
+    }
+
+    text(pen, x + w / 2, y + h - 8, view.L('정답 경로 가중치 강화', 'Winning weights thicken'), 0.88, { size: 11, weight: 600, align: 'center', color: TEAL })
+  }
+
+  /** 자동 채점기 */
+  function autoGrader(pen, [x, y, w, h], time, latestCard, active, view) {
+    paper(pen, x, y, w, h, 7, 9)
+    // 상단 청록 헤더
+    pen.fillStyle = rgba(TEAL, 0.92)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 24, [7, 7, 0, 0])
+    pen.fill()
+    text(pen, x + w / 2, y + 16, view.L('자동 채점기', 'Auto-grader'), 1, { size: 11.5, weight: 600, align: 'center', color: [255, 255, 255] })
+
+    // 고속 밀리초 다이얼
+    const cx = x + 33
+    const cy = y + 55
+    pen.strokeStyle = rgba(TEAL, 0.28)
+    pen.lineWidth = 2
+    pen.beginPath()
+    pen.arc(cx, cy, 15, 0, Math.PI * 2)
+    pen.stroke()
+    const ang = active ? time * 14 : -Math.PI / 2
+    pen.strokeStyle = rgba(TEAL, 0.95)
+    pen.lineWidth = 2
+    pen.lineCap = 'round'
+    pen.beginPath()
+    pen.moveTo(cx, cy)
+    pen.lineTo(cx + Math.cos(ang) * 11, cy + Math.sin(ang) * 11)
+    pen.stroke()
+    text(pen, cx, y + h - 10, '0.1 s', 0.85, { size: 11, weight: 600, align: 'center', font: MONO, color: TEAL })
+
+    // 판정 표시 창 (O / X)
+    const vx = x + w - 40
+    const vy = y + 55
+    const hitAge = latestCard ? time - (latestCard.t0 + 0.55) : 99
+    const pop = hitAge >= 0 && hitAge < 0.6 ? 1 - hitAge / 0.6 : 0
+    const col = latestCard ? (latestCard.ok ? GREEN : CORAL) : TEAL
+    pen.fillStyle = rgba(col, latestCard ? 0.14 + 0.25 * pop : 0.06)
+    pen.beginPath()
+    pen.arc(vx, vy, 18, 0, Math.PI * 2)
+    pen.fill()
+    pen.strokeStyle = rgba(col, latestCard ? 0.9 : 0.25)
+    pen.lineWidth = 2
+    pen.stroke()
+    if (latestCard) {
+      text(pen, vx, vy + 7, latestCard.ok ? 'O' : 'X', 1, { size: 19, weight: 600, align: 'center', color: col, font: MONO })
+      text(pen, vx, y + h - 10, latestCard.ok ? view.L('정답', 'Pass') : view.L('오답', 'Fail'), 0.92, { size: 11, weight: 600, align: 'center', color: col })
+    } else {
+      text(pen, vx, vy + 5, '?', 0.4, { size: 15, align: 'center', font: MONO })
+    }
+  }
+
+  /** 넓은 화면 전용: 풀이 카드 더미 (자동 채점기로 계속 공급됨) */
+  function solutionDeck(pen, [x, y, w, h], view) {
+    // 겹쳐 쌓인 카드 더미 모양
+    paper(pen, x + 6, y + 6, w - 6, h - 12, 5, 4, '#f4f7f7')
+    paper(pen, x + 3, y + 3, w - 6, h - 12, 5, 5, '#fafcfc')
+    paper(pen, x, y, w - 6, h - 12, 5, 7, '#fff')
+    pen.fillStyle = rgba(TEAL, 0.12)
+    pen.beginPath()
+    pen.roundRect(x, y, w - 6, 22, [5, 5, 0, 0])
+    pen.fill()
+    text(pen, x + (w - 6) / 2, y + 15, view.L('풀이 카드', 'Solutions'), 0.92, { size: 11, weight: 600, align: 'center', color: TEAL })
+    text(pen, x + 10, y + 40, 'x = 4', 0.85, { size: 11, font: MONO, color: INK })
+    text(pen, x + 10, y + 57, 'sum()', 0.72, { size: 11, font: MONO, color: INK })
+    text(pen, x + 10, y + 74, 'assert', 0.65, { size: 11, font: MONO, color: TEAL })
+  }
+
+  /** 풀이 카드가 날아와 채점되는 스트림 */
+  function solutionStream(pen, time) {
+    const { cards, grader, net, deck, narrow } = P
+    const startX = narrow ? net[0] + net[2] - 4 : deck[0] + deck[2] - 4
+    const startY = narrow ? net[1] + net[3] / 2 : grader[1] + 54
+    const endX = grader[0] + 6
+    const endY = grader[1] + 54
+
+    if (!narrow) {
+      // 풀이 카드 발사 경로 트랙
+      pen.strokeStyle = rgba(TEAL, 0.22)
+      pen.lineWidth = 1.5
+      pen.setLineDash([4, 4])
+      pen.beginPath()
+      pen.moveTo(startX, startY)
+      pen.lineTo(endX, endY)
+      pen.stroke()
+      pen.setLineDash([])
+    }
+
+    for (const c of cards) {
+      const dt = time - c.t0
+      if (dt < 0 || dt > 1.25) continue
+
+      if (dt < 0.58) {
+        // 채점기로 이동 중인 풀이 카드
+        const u = phase(dt, 0, 0.55)
+        const cx = mix(startX + 12, endX - 18, u)
+        const cy = mix(startY, endY, u) + (c.lane - 1) * (narrow ? 10 : 14) * (1 - u)
+        const cw = narrow ? 38 : 52
+        const ch = narrow ? 24 : 28
+        paper(pen, cx - cw / 2, cy - ch / 2, cw, ch, 4, 5)
+        text(pen, cx, cy + 4, c.text, 0.92, { size: 11, font: MONO, align: 'center', color: INK })
+      } else {
+        // 채점 직후: O/X 칩이 튀어 오르며 정답은 신경망으로 보상 불꽃 반환
+        const u = (dt - 0.58) / 0.65
+        const fade = 1 - phase(u, 0.65, 1)
+        if (c.ok) {
+          // 신경망으로 보상 반환 곡선
+          const a = [grader[0] + grader[2] * 0.45, grader[1]]
+          const b = [net[0] + net[2] * 0.6, net[1] + net[3]]
+          const mid = narrow
+            ? [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 26]
+            : [grader[0] + 24, (a[1] + b[1]) / 2]
+          const e = phase(u, 0, 1)
+          const px = (1 - e) ** 2 * a[0] + 2 * e * (1 - e) * mid[0] + e * e * b[0]
+          const py = (1 - e) ** 2 * a[1] + 2 * e * (1 - e) * mid[1] + e * e * b[1]
+          pen.fillStyle = rgba(MARK, 0.9 * fade)
+          pen.beginPath()
+          pen.arc(px, py, 5.2, 0, Math.PI * 2)
+          pen.fill()
+          pen.fillStyle = rgba(GREEN, fade)
+          pen.beginPath()
+          pen.arc(px, py, 2.8, 0, Math.PI * 2)
+          pen.fill()
+        } else if (!narrow) {
+          // 오답은 아래로 떨어지며 소멸
+          const fx = grader[0] + grader[2] - 22 + u * 16
+          const fy = grader[1] + grader[3] - 8 + u * 26
+          text(pen, fx, fy, 'X', 0.85 * fade, { size: 12, weight: 600, font: MONO, color: CORAL })
+        }
+      }
+    }
+  }
+
+  /** 좁은 화면 전용: 최근 채점 띠 (O/X 빠른 기록) */
+  function narrowTicker(pen, time, view) {
+    const x = 22, y = 158, w = 306, h = 44
+    paper(pen, x, y, w, h, 6, 6)
+    text(pen, x + 10, y + 16, view.L('최근 자동 채점 기록', 'Recent auto-grade verdicts'), 0.8, { size: 11, weight: 600, color: TEAL })
+    const done = P.cards.filter((c) => time >= c.t0 + 0.55).slice(-12)
+    done.forEach((c, i) => {
+      const bx = x + 18 + i * 24
+      const by = y + 32
+      pen.fillStyle = rgba(c.ok ? GREEN : CORAL, 0.18)
+      pen.beginPath()
+      pen.arc(bx, by, 8.5, 0, Math.PI * 2)
+      pen.fill()
+      text(pen, bx, by + 4, c.ok ? 'O' : 'X', 1, { size: 11, weight: 600, align: 'center', font: MONO, color: c.ok ? GREEN : CORAL })
+    })
+  }
+
+  /** 왼쪽 카운터 카드 */
+  function leftCounter(pen, [x, y, w, h], trials, passRate, view) {
+    paper(pen, x, y, w, h, 6, 8)
+    text(pen, x + 14, y + 20, view.L('누적 시도', 'Trials'), 0.78, { size: 11, weight: 600 })
+    text(pen, x + 14, y + 48, `${trials}${view.L('회', '')}`, 1, { size: 22, weight: 600, font: MONO, color: TEAL })
+
+    text(pen, x + 138, y + 20, view.L('정답률', 'Pass rate'), 0.78, { size: 11, weight: 600 })
+    text(pen, x + 138, y + 46, `${passRate}%`, 1, { size: 18, weight: 600, font: MONO, color: GREEN })
+
+    // 미니 바
+    const barX = x + 138
+    const barY = y + 54
+    const barW = w - 154
+    pen.fillStyle = rgba(INK, 0.1)
+    pen.beginPath()
+    pen.roundRect(barX, barY, barW, 8, 4)
+    pen.fill()
+    pen.fillStyle = rgba(GREEN, 0.9)
+    pen.beginPath()
+    pen.roundRect(barX, barY, barW * (passRate / 100), 8, 4)
+    pen.fill()
+
+    if (!P.narrow) {
+      text(pen, x + 14, y + 68, view.L('밀리초 반복 갱신', 'Millisecond updates'), 0.75, { size: 11, color: TEAL })
+    }
+  }
+
+  /** 오른쪽 가설 카드 */
+  function hypothesisCard(pen, [x, y, w, h], time, view) {
+    const moveGlow = phase(time, 3.2, 4.2) * (1 - phase(time, 8.8, 9.8))
+    if (moveGlow > 0) {
+      pen.fillStyle = rgba(MARK, 0.65 * moveGlow)
+      pen.beginPath()
+      pen.roundRect(x - 4, y - 4, w + 8, h + 8, 9)
+      pen.fill()
+    }
+    paper(pen, x, y, w, h, 6, 8)
+    text(pen, x + 10, y + 18, view.L('가설 1건', '1 hypothesis'), 0.95, { size: 11.5, weight: 600, color: CORAL })
+    text(pen, x + 10, y + 38, view.L('유전자 A 억제 개입', 'Perturb gene A'), 0.95, { size: 11.5, weight: 600 })
+    text(pen, x + 10, y + 55, view.L('세포 생존율 변화?', 'Viability change?'), 0.8, { size: 11 })
+  }
+
+  /** 주 단위 달력 + 시계 */
+  function calendarClock(pen, [x, y, w, h], weeks, time, view) {
+    paper(pen, x, y, w, h, 6, 8)
+    // 상단 달력 바
+    pen.fillStyle = rgba(CORAL, 0.88)
+    pen.beginPath()
+    pen.roundRect(x, y, w, 20, [6, 6, 0, 0])
+    pen.fill()
+    text(pen, x + w / 2, y + 14, view.L('실험 달력', 'Lab calendar'), 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
+
+    const wkNum = Math.floor(weeks)
+    const wkText = view.L(`${wkNum}주`, `Wk ${wkNum}`)
+    text(pen, x + 36, y + (P.narrow ? 46 : 56), wkText, 1, { size: P.narrow ? 16 : 19, weight: 600, align: 'center', color: CORAL, font: MONO })
+
+    // 느리게 도는 아날로그 시계
+    const cx = x + w - 28
+    const cy = y + (P.narrow ? 41 : 50)
+    const cr = P.narrow ? 14 : 17
+    pen.strokeStyle = rgba(INK, 0.35)
+    pen.lineWidth = 1.5
+    pen.beginPath()
+    pen.arc(cx, cy, cr, 0, Math.PI * 2)
+    pen.stroke()
+    const slowAng = -Math.PI / 2 + weeks * Math.PI * 1.1
+    pen.strokeStyle = rgba(CORAL, 0.9)
+    pen.lineWidth = 1.8
+    pen.lineCap = 'round'
+    pen.beginPath()
+    pen.moveTo(cx, cy)
+    pen.lineTo(cx + Math.cos(slowAng) * (cr - 4), cy + Math.sin(slowAng) * (cr - 4))
+    pen.stroke()
+    // 짧은 바늘
+    const hrAng = -Math.PI / 2 + weeks * 0.45
+    pen.strokeStyle = rgba(INK, 0.8)
+    pen.lineWidth = 2
+    pen.beginPath()
+    pen.moveTo(cx, cy)
+    pen.lineTo(cx + Math.cos(hrAng) * (cr - 7), cy + Math.sin(hrAng) * (cr - 7))
+    pen.stroke()
+  }
+
+  /** 세포 배양 접시 (페트리 접시 + 실제 세포 원과 핵 + 피펫 + 조건 흔들림) */
+  function petriDish(pen, [cx, cy, r], time, view) {
+    const pipP = phase(time, T_PIPETTE[0], T_PIPETTE[0] + 1.4) * (1 - phase(time, T_PIPETTE[1] - 1.2, T_PIPETTE[1]))
+    const treated = phase(time, T_PIPETTE[0] + 2.0, T_PIPETTE[1] + 2.0)
+    const driftOn = phase(time, T_DRIFT[0], T_DRIFT[0] + 1.5) * (1 - phase(time, T_DRIFT[1] + 1.0, T_DRIFT[1] + 2.4))
+
+    // 접시 그림자 및 테두리
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.2)'
+    pen.shadowBlur = 10
+    pen.shadowOffsetY = 3
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.arc(cx, cy, r, 0, Math.PI * 2)
+    pen.fill()
+    pen.restore()
+
+    // 배양액 (조건 흔들림 때 약간 색 변화)
+    pen.fillStyle = rgba(driftOn > 0.1 ? DEEP : BLUE, 0.1 + 0.08 * driftOn)
+    pen.beginPath()
+    pen.arc(cx, cy, r - 6, 0, Math.PI * 2)
+    pen.fill()
+    pen.strokeStyle = rgba(INK, 0.34)
+    pen.lineWidth = 1.6
+    pen.beginPath()
+    pen.arc(cx, cy, r, 0, Math.PI * 2)
+    pen.stroke()
+    pen.strokeStyle = rgba(INK, 0.16)
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.arc(cx, cy, r - 6, 0, Math.PI * 2)
+    pen.stroke()
+
+    // 배양 조건 흔들림 파문
+    if (driftOn > 0.05) {
+      const wave = ((time - T_DRIFT[0]) * 0.45) % 1
+      pen.strokeStyle = rgba(CORAL, 0.45 * driftOn * (1 - wave))
+      pen.lineWidth = 1.6
+      pen.setLineDash([4, 3])
+      pen.beginPath()
+      pen.arc(cx, cy, (r - 10) * (0.35 + 0.65 * wave), 0, Math.PI * 2)
+      pen.stroke()
+      pen.setLineDash([])
+    }
+
+    // 세포 원들 (세포막 + 핵)
+    const innerR = r - 12
+    for (const cell of P.cells) {
+      const wobX = driftOn * 2.4 * cell.driftAmp * Math.sin(time * 2.1 + cell.phase)
+      const wobY = driftOn * 2.4 * cell.driftAmp * Math.cos(time * 1.8 + cell.phase)
+      const px = cx + cell.dx * innerR + wobX
+      const py = cy + cell.dy * innerR + wobY
+      const cr = P.narrow ? cell.r * 0.78 : cell.r
+      const resp = cell.respond ? treated : 0.15 * treated
+      const col = cell.respond ? [mix(BLUE[0], CORAL[0], resp), mix(BLUE[1], CORAL[1], resp), mix(BLUE[2], CORAL[2], resp)] : BLUE
+
+      pen.fillStyle = rgba(col, 0.34 + 0.2 * resp)
+      pen.strokeStyle = rgba(col, 0.85)
+      pen.lineWidth = 1.1
+      pen.beginPath()
+      pen.arc(px, py, cr, 0, Math.PI * 2)
+      pen.fill()
+      pen.stroke()
+      // 세포핵
+      pen.fillStyle = rgba(col, 0.9)
+      pen.beginPath()
+      pen.arc(px + 0.8, py - 0.5, cr * 0.36, 0, Math.PI * 2)
+      pen.fill()
+    }
+
+    // 피펫 개입 동작
+    if (pipP > 0.02) {
+      pen.save()
+      pen.globalAlpha = pipP
+      const py = cy - r - 14 + 22 * pipP
+      pen.strokeStyle = rgba(INK, 0.85)
+      pen.fillStyle = '#fff'
+      pen.lineWidth = 1.5
+      pen.beginPath()
+      pen.moveTo(cx - 5, py - 24)
+      pen.lineTo(cx + 5, py - 24)
+      pen.lineTo(cx + 2, py + 4)
+      pen.lineTo(cx - 2, py + 4)
+      pen.closePath()
+      pen.fill()
+      pen.stroke()
+      // 시약 방울
+      const dropU = clamp((time - (T_PIPETTE[0] + 1.2)) / 1.4)
+      if (dropU > 0 && dropU < 1) {
+        pen.fillStyle = rgba(MARK, 0.95)
+        pen.beginPath()
+        pen.arc(cx, py + 8 + dropU * 26, 3.6, 0, Math.PI * 2)
+        pen.fill()
+      }
+      pen.restore()
+    }
+
+    text(pen, cx, cy + r + (P.narrow ? 14 : 16), view.L('원 하나 = 세포 하나', '1 circle = 1 cell'), 0.78, { size: 11, align: 'center', color: INK })
+  }
+
+  /** 배양 상태 노트 */
+  function wetStatusCard(pen, [x, y, w, h], time, view) {
+    paper(pen, x, y, w, h, 6, 7)
+    const s1 = phase(time, T_PIPETTE[0] + 0.5, T_PIPETTE[0] + 1.5)
+    const s2 = phase(time, T_DRIFT[0], T_DRIFT[0] + 1.5)
+    const s3 = phase(time, T_WET_OUT[0], T_WET_OUT[0] + 1.5)
+
+    text(pen, x + 10, y + 18, view.L('배양 단계 기록', 'Culture log'), 0.9, { size: 11.5, weight: 600, color: INK })
+
+    const rows = [
+      { p: s1, col: BLUE, txt: view.L('1. 개입 처리 시작', '1. Perturb cells') },
+      { p: s2, col: CORAL, txt: view.L('2. 조건 흔들림, 잡음', '2. Culture & batch drift') },
+      { p: s3, col: GREEN, txt: view.L('3. 6주 후 실측 판독', '3. 6-wk assay readout') },
+    ]
+    rows.forEach((r, i) => {
+      const ry = y + (P.narrow ? 36 + i * 21 : 42 + i * 27)
+      const active = i === 1 && time >= T_DRIFT[0] && time <= T_DRIFT[1]
+      if (active) {
+        pen.fillStyle = rgba(MARK, 0.45)
+        pen.beginPath()
+        pen.roundRect(x + 6, ry - 13, w - 12, 20, 4)
+        pen.fill()
+      }
+      pen.fillStyle = rgba(r.col, 0.2 + 0.8 * r.p)
+      pen.beginPath()
+      pen.arc(x + 15, ry - 3, 4, 0, Math.PI * 2)
+      pen.fill()
+      text(pen, x + 25, ry + 1, r.txt, 0.35 + 0.65 * r.p, { size: 11, weight: r.p > 0.5 ? 600 : 400, color: r.p > 0.5 ? INK : INK })
+    })
+  }
+
+  /** 오른쪽 실측 결과 카드 */
+  function rightCounter(pen, [x, y, w, h], doneP, view) {
+    paper(pen, x, y, w, h, 6, 8)
+    if (doneP > 0) {
+      pen.strokeStyle = rgba(CORAL, 0.65 * doneP)
+      pen.lineWidth = 1.5
+      pen.beginPath()
+      pen.roundRect(x, y, w, h, 6)
+      pen.stroke()
+    }
+    text(pen, x + 14, y + 20, view.L('실측 완료', 'Measured'), 0.78, { size: 11, weight: 600 })
+    const countStr = doneP > 0.45 ? view.L('1건', '1 test') : view.L('0건', '0 tests')
+    text(pen, x + 14, y + 48, countStr, 1, { size: 22, weight: 600, font: MONO, color: doneP > 0.45 ? CORAL : INK })
+
+    // 미니 대조군 vs 처리군 실측 막대 (오차막대 포함)
+    const gx = x + 132
+    const gy = y + 14
+    const gw = w - 148
+    const gh = h - 28
+    pen.strokeStyle = rgba(INK, 0.22)
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.moveTo(gx, gy + gh)
+    pen.lineTo(gx + gw, gy + gh)
+    pen.stroke()
+
+    if (doneP > 0.05) {
+      const h1 = (gh - 12) * 0.85 * doneP
+      const h2 = (gh - 12) * 0.56 * doneP
+      pen.fillStyle = rgba(BLUE, 0.72)
+      pen.fillRect(gx + 16, gy + gh - h1, 22, h1)
+      pen.fillStyle = rgba(CORAL, 0.82)
+      pen.fillRect(gx + 54, gy + gh - h2, 22, h2)
+      // 오차막대 (배양 흔들림 반영)
+      pen.strokeStyle = rgba(INK, 0.85 * doneP)
+      pen.lineWidth = 1.3
+      ;[
+        [gx + 27, gy + gh - h1, 6],
+        [gx + 65, gy + gh - h2, 9],
+      ].forEach(([bx, top, err]) => {
+        pen.beginPath()
+        pen.moveTo(bx, top - err)
+        pen.lineTo(bx, top + err)
+        pen.moveTo(bx - 4, top - err)
+        pen.lineTo(bx + 4, top - err)
+        pen.moveTo(bx - 4, top + err)
+        pen.lineTo(bx + 4, top + err)
+        pen.stroke()
+      })
+      text(pen, gx + gw - 2, gy + 14, view.L('6주 소요', '6 weeks'), doneP, { size: 11, weight: 600, align: 'right', color: CORAL })
+      text(pen, gx + gw - 2, gy + 31, view.L('1회 실측', '1 readout'), doneP * 0.85, { size: 11, align: 'right', color: INK })
+    } else {
+      text(pen, gx + gw / 2, gy + gh / 2 + 4, view.L('배양 대기 중...', 'Incubating...'), 0.5, { size: 11, align: 'center' })
+    }
+    if (!P.narrow) {
+      text(pen, x + 14, y + 68, view.L('주 단위 검증', 'Weeks per cycle'), 0.75, { size: 11, color: CORAL })
+    }
+  }
+
+  /** 하단 속도 비대칭 비교 막대 */
+  function summaryBar(pen, [x, y, w, h], trials, wetDone, lit, view) {
+    paper(pen, x, y, w, h, 8, 7)
+    if (lit > 0.05) {
+      pen.strokeStyle = rgba(TEAL, 0.55 * lit)
+      pen.lineWidth = 1.5
+      pen.beginPath()
+      pen.roundRect(x, y, w, h, 8)
+      pen.stroke()
+    }
+    const labelW = P.narrow ? 72 : 128
+    const trackX = x + labelW
+    const trackW = w - labelW - (P.narrow ? 92 : 124)
+
+    text(pen, x + 12, y + 18, 'RLVR', 0.92, { size: 11, weight: 600, color: TEAL })
+    pen.fillStyle = rgba(INK, 0.08)
+    pen.beginPath()
+    pen.roundRect(trackX, y + 8, trackW, 10, 5)
+    pen.fill()
+    pen.fillStyle = rgba(TEAL, 0.88)
+    pen.beginPath()
+    pen.roundRect(trackX, y + 8, Math.max(4, trackW * (trials / 480)), 10, 5)
+    pen.fill()
+    text(pen, x + w - 12, y + 18, `${trials}${view.L('회', ' trials')}`, 0.95, { size: 11, weight: 600, align: 'right', font: MONO, color: TEAL })
+
+    text(pen, x + 12, y + 35, view.L('wet lab 실험', 'Wet lab'), 0.92, { size: 11, weight: 600, color: CORAL })
+    pen.fillStyle = rgba(INK, 0.08)
+    pen.beginPath()
+    pen.roundRect(trackX, y + 25, trackW, 10, 5)
+    pen.fill()
+    if (wetDone > 0.3) {
+      pen.fillStyle = rgba(CORAL, 0.95)
+      pen.beginPath()
+      pen.roundRect(trackX, y + 25, 7, 10, 3)
+      pen.fill()
+    }
+    text(pen, x + w - 12, y + 35, wetDone > 0.45 ? view.L('1건 (6주)', '1 (6 wks)') : view.L('0건', '0'), 0.95, { size: 11, weight: 600, align: 'right', font: MONO, color: CORAL })
+  }
+
+  /* ---- 메인 그리기 ---- */
+
+  function paint(pen, time, view) {
+    const { W, H, narrow, leftBox, net, grader, leftStat, rightBox, hyp, cal, dish, driftNote, rightStat, bar } = P
+    pen.globalAlpha = 1
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    const intro = phase(time, 0, 0.9)
+    const runP = phase(time, T_START, 28.0)
+    const trials = Math.round(480 * Math.pow(runP, 1.05))
+    const passRate = Math.round(mix(24, 89, Math.pow(runP, 0.82)))
+    const weeks = 6 * phase(time, 3.0, 26.5)
+    const wetDone = phase(time, T_WET_OUT[0] + 1.0, T_WET_OUT[1])
+
+    // 최근 채점 카드 찾기
+    let latestCard = null
+    let rewardFlash = 0
+    for (const c of P.cards) {
+      if (time >= c.t0 + 0.55) latestCard = c
+      if (c.ok && time >= c.t0 + 1.05 && time < c.t0 + 1.45) {
+        rewardFlash = Math.max(rewardFlash, flash(time, c.t0 + 1.08, 0.45))
+      }
+    }
+
+    /* ==== 왼쪽: RLVR ==== */
+    zoneFrame(pen, leftBox, TEAL, intro)
+    text(pen, leftBox[0] + 16, leftBox[1] + 24, view.L('RLVR: 수학, 코드', 'RLVR: Math & code'), intro, { size: 13, weight: 600, color: TEAL })
+    badge(pen, leftBox[0] + leftBox[2] - 12, leftBox[1] + 23, view.L('밀리초 채점', 'ms grading'), TEAL)
+
+    policyNetwork(pen, net, runP, rewardFlash, view)
+    if (P.deck) solutionDeck(pen, P.deck, view)
+    autoGrader(pen, grader, time, latestCard, time >= T_START && time < 31.8, view)
+    solutionStream(pen, time)
+    if (narrow) narrowTicker(pen, time, view)
+    leftCounter(pen, leftStat, trials, passRate, view)
+
+    /* ==== 오른쪽: 생명과학 wet lab ==== */
+    zoneFrame(pen, rightBox, CORAL, intro)
+    text(pen, rightBox[0] + 16, rightBox[1] + 24, view.L('생명과학 wet lab', 'Wet-lab biology'), intro, { size: 13, weight: 600, color: CORAL })
+    badge(pen, rightBox[0] + rightBox[2] - 12, rightBox[1] + 23, view.L('주 단위 검증', 'Weeks/test'), CORAL)
+
+    // 가설 -> 배양 접시 연결선
+    const hypBot = [hyp[0] + hyp[2] * 0.42, hyp[1] + hyp[3]]
+    const dishTop = [dish[0], dish[1] - dish[2] - 4]
+    pen.strokeStyle = rgba(CORAL, 0.45)
+    pen.lineWidth = 1.4
+    pen.beginPath()
+    pen.moveTo(hypBot[0], hypBot[1])
+    pen.lineTo(dishTop[0], dishTop[1])
+    pen.stroke()
+
+    // 배양 접시 -> 결과 카드 연결선
+    const dishBot = [dish[0], dish[1] + dish[2] + 20]
+    const statTop = [rightStat[0] + 68, rightStat[1]]
+    pen.strokeStyle = rgba(CORAL, 0.25 + 0.55 * wetDone)
+    pen.lineWidth = 1.4
+    pen.beginPath()
+    pen.moveTo(dishBot[0], dishBot[1])
+    pen.lineTo(statTop[0], statTop[1])
+    pen.stroke()
+
+    hypothesisCard(pen, hyp, time, view)
+    calendarClock(pen, cal, weeks, time, view)
+    petriDish(pen, dish, time, view)
+    wetStatusCard(pen, driftNote, time, view)
+    rightCounter(pen, rightStat, wetDone, view)
+
+    /* ==== 하단 속도 비교 막대 ==== */
+    summaryBar(pen, bar, trials, wetDone, phase(time, T_SUM, T_SUM + 1.2), view)
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 660] : [722, 470]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 3.0) return L('왼쪽은 수학이나 코드를 자동 채점하는 RLVR 환경이고 오른쪽은 생명과학 wet lab 실험실이다.', 'Left is an RLVR loop for math and code; right is a wet-lab biology experiment.')
+      if (time < 11.0) return L('자동 채점기가 풀이 카드를 밀리초 단위로 판정하고 맞은 경로의 신경망 가중치 선을 곧바로 두껍게 만든다.', 'The auto-grader scores solution cards in milliseconds and thickens neural weights along winning paths.')
+      if (time < 22.0) return L('채점기가 수백 회를 반복하는 동안 세포 배양 접시에서는 가설 하나를 두고 주 단위로 시간이 흐른다. 배양 조건 흔들림과 배치 편차도 측정에 섞인다.', 'While the grader runs hundreds of trials, one hypothesis sits in a culture dish for weeks as culture drift and batch noise enter.')
+      if (time < 27.5) return L('6주가 지나서야 wet lab 실험의 실측 1건이 나오고 그사이 자동 채점기는 480회 시도와 가중치 갱신을 마친다.', 'After six weeks the wet lab yields one measured result, while the auto-grader finishes 480 trials and weight updates.')
+      return L('자동 채점과 실험실 실측의 속도 차이가 분야별 추론 모델 성능 격차를 만든다.', 'This speed gap between instant auto-grading and weeks-long lab measurement drives the uneven progress of reasoning models.')
+    },
+    alt: ({ L }) =>
+      L(
+        '왼쪽 RLVR에서는 풀이 카드가 쏟아져 나와 자동 채점기가 밀리초 단위로 O와 X를 판정하고 정답 경로의 신경망 가중치 선이 두꺼워지며 480회 시도까지 올라간다. 오른쪽 생명과학 wet lab에서는 가설 1건이 세포 배양 접시로 옮겨져 달력이 6주까지 천천히 넘어가고 배양 조건 흔들림을 거쳐 실측 1건이 완료된다.',
+        'On the left, RLVR streams solution cards into a millisecond auto-grader marking O and X, thickening winning neural weights across 480 trials. On the right, one wet-lab hypothesis enters a cell culture dish, ticking through six weeks with culture drift to complete one measured assay.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

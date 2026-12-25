@@ -29,5 +29,4 @@
 
 ## 부록
 
-* [용어 길잡이와 표기 약속](glossary.md)
-* [참고 자료와 출처](references.md)
+* [용어집](glossary.md)
