@@ -53,3 +53,13 @@ Common Crawl 원본에서 FineWeb 같은 고품질 사전학습 데이터셋이 
 ![사전학습 정제 파이프라인, 매개변수 손실 압축의 해상도 차이, 진화 정렬 데이터 대 매개변수 규모 비교](../assets/figures/ch06_fig02_pretraining_pipeline_v2.png)
 
 **그림 6-2. 사전학습 정제 파이프라인, 매개변수 손실 압축의 해상도 차이, 진화 정렬 데이터 대 매개변수 규모 비교.** (a) 원시 웹 문서와 유전체 서열 수집, 중복과 생물안전 필터링(OpenGenome2 진핵 바이러스 제외, [Brixi et al. 2026](https://doi.org/10.1038/s41586-026-10176-5)), 오답 점수 감소 훈련을 거쳐 베이스 모델이 만들어지는 절차. (b) 훈련 중 자주 나타난 지식과 빈도가 낮은 세부 사실 사이의 복원 해상도 차이. (c) 100종 척추동물 진화 정렬을 활용한 GPN-MSA(0.086B)와 비정렬 단일 서열 모델 Nucleotide Transformer(2.5B)의 매개변수 규모 대비 변이 판별 성능 비교([Benegas et al. 2025](https://doi.org/10.1038/s41587-024-02511-w)).
+
+---
+
+## 비코딩 DNA 모델의 ISM 예측과 세포주 편향
+
+사전학습 데이터의 구성 편향이 실제 유전체 AI 모델의 예측 경계를 어떻게 결정하는지는 비코딩(noncoding) 변이 예측 모델에서 더욱 선명하게 드러납니다 ([링크](https://joonanlab.github.io/notes/alphagenom-k562-limitations)). 사람 한 명의 DNA는 30억 개 염기쌍 가운데 다른 사람과 약 0.1%가 달라 개인마다 400만 개에서 500만 개에 이르는 유전변이를 지니며 그 대다수는 단백질을 직접 만들지 않고 유전자 발현을 조절하는 비코딩 영역에 놓여 있습니다 ([링크](https://joonanlab.github.io/notes/ism-alphagenom-foundation-model)). 단백질 암호화 영역은 세 염기가 아미노산 하나를 지정하는 뚜렷한 규칙을 따르는 데 비해 비코딩 조절 영역은 전사인자 결합과 염색질의 3차원 접힘이 겹쳐 실험으로 변이 수백만 개를 일일이 시험하기 어렵습니다. 구글 딥마인드의 `AlphaGenome`([Avsec et al. 2026](https://doi.org/10.1038/s41586-025-10014-0))은 의료 영상에서 쓰이던 UNet 구조를 DNA 서열에 적용해 긴 유전체 구간을 다중 해상도로 압축하고 복원하며 먼 조절 부위와 국소 염기 신호를 함께 읽어 냅니다. 이런 DNA 기반 모델을 실제 변이 해석에 적용하는 대표 기법이 기준 서열의 염기를 한 글자씩 다른 염기로 바꾸어 모델 출력 변화를 계산하는 가상 변이 스캔(in silico mutagenesis, ISM)입니다 ([링크](https://joonanlab.github.io/notes/ism-alphagenom-foundation-model)). ISM을 활용하면 GPU 한 장으로 유전변이 하나의 전사체 발현이나 chromatin accessibility(염색질이 열려 전사인자가 붙기 쉬운 정도) 변화 예측값을 1초 안에 계산해 수백만 개 변이 가운데 실험실에서 우선 확인할 후보 1~2개를 빠르게 좁힐 수 있습니다. 다만 `AlphaGenome`이 학습한 공개 기능 유전체 자료의 상당 부분은 실험 재현성이 높고 ChIP-seq과 ATAC-seq과 RNA-seq 측정이 집중된 백혈병 세포주 `K562` 같은 소수의 표준 세포주에 치우쳐 있습니다 ([링크](https://joonanlab.github.io/notes/alphagenom-k562-limitations)). `K562` 세포주에서 높은 정확도로 포착된 조절 신호라도 정상 발달 단계의 태아 뇌 신경세포나 실제 환자 조직에서는 염색질 환경과 전사인자 구성이 달라 같은 효과가 그대로 재현되지 않을 수 있습니다. 또한 모델이 계산한 점수는 특정 서열 위치에 조절 기능이 작동할 가능성을 제시할 뿐 실제 환자에서 질병을 일으키는 인과 방향과 조직 특이성을 단독으로 확정하지 못합니다. 따라서 바이오 AI 모델의 ISM 예측을 신약 개발이나 질환 연구로 이어 가려면 공개 세포주 데이터에 머무르지 않고 표적 1차 세포, 오가노이드, 환자 유래 조직에서 직접 생산한 고품질 데이터와 실험 검증을 반드시 결합합니다 (**그림6-3**).
+
+![DNA 기반 모델의 가상 변이 스캔(ISM)과 K562 세포주 학습 편향](../assets/figures/ch06_fig03_ism_and_k562_bias.png)
+
+**그림 6-3. DNA 기반 모델의 가상 변이 스캔(ISM)과 K562 세포주 학습 편향.** (a) 기준 DNA 서열의 염기를 하나씩 치환해 AlphaGenome(UNet 다중 해상도)으로 인핸서 활성과 전사인자 결합 점수 변화를 1초 안에 계산하고 400만 변이에서 실험 후보를 좁히는 ISM 절차([Avsec et al. 2026](https://doi.org/10.1038/s41586-025-10014-0), [링크](https://joonanlab.github.io/notes/ism-alphagenom-foundation-model)). (b) 공개 데이터가 풍부한 백혈병 세포주 K562와 데이터가 희소한 태아 뇌, 환자 1차 조직, 오가노이드 사이의 분포 이동 간극([링크](https://joonanlab.github.io/notes/alphagenom-k562-limitations)).
