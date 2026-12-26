@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>바이트 쌍 인코딩(BPE) 병합과 영어, 유전자 기호, 한글의 토큰 분할 비교</title>
+</head>
+<body>
+<noscript><img src="ch06-bpe-token-merge.png" alt="빈도가 높은 글자 쌍 c-e와 l-l이 단계적으로 병합되어 cell이 1토큰이 되는 과정과, 같은 어휘집에서 영어 gene(1토큰), 유전자 기호 CDKN2A(3토큰), 한글 상동재조합(6토큰)이 다르게 쪼개지는 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 6장. 바이트 쌍 인코딩(BPE) 병합 과정과 영어·유전자 기호·한글의 토큰 분할 차이.
+ *
+ * 상단: 'c','e','l','l' 4개 바이트 조각이 자주 붙어 나타나는 쌍(c+e -> ce, l+l -> ll, ce+ll -> cell)으로
+ *       차례로 병합되며 번호표(ID)를 부여받는 과정.
+ * 하단: 같은 어휘집으로 입력했을 때 고빈도 영어 'gene'(1토큰), 유전자 기호 'CDKN2A'(3토큰),
+ *       한글 의학 용어 '상동재조합'(6토큰)이 서로 다른 개수와 경계로 쪼개지는 대비.
+ */
+(() => {
+  const { clamp, mix, phase, flash } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  const END = 28
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 650 : 476
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [16, 14, 690, 186],
+        botBox: [16, 212, 690, 198],
+        bar: [16, 422, 690, 40],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [12, 10, 326, 232],
+        botBox: [12, 252, 326, 336],
+        bar: [12, 598, 326, 42],
+      }
+    }
+  }
+
+  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function panel(pen, [x, y, w, h], tint) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.15)'
+    pen.shadowBlur = 9
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = rgba(tint, 0.42)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.stroke()
+    pen.fillStyle = rgba(tint, 0.85)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
+    pen.fill()
+  }
+
+  function chip(pen, x, y, w, h, label, idText, tint, glow = 0, alpha = 1) {
+    if (alpha <= 0) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.fillStyle = glow > 0 ? rgba(MARK, 0.38 + glow * 0.4) : rgba(tint, 0.14)
+    pen.strokeStyle = glow > 0 ? rgba(DEEP, 0.95) : rgba(tint, 0.82)
+    pen.lineWidth = glow > 0 ? 1.8 : 1.2
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 7)
+    pen.fill()
+    pen.stroke()
+    txt(pen, x + w / 2, y + (idText ? h * 0.45 : h * 0.62), label, 1, { size: 12, weight: 600, align: 'center', color: INK })
+    if (idText) {
+      txt(pen, x + w / 2, y + h * 0.82, idText, 0.82, { size: 11, align: 'center', color: tint })
+    }
+    pen.restore()
+  }
+
+  function paintTop(pen, time, view) {
+    const [x, y, w, h] = P.topBox
+    panel(pen, P.topBox, BLUE)
+    txt(pen, x + 16, y + 24, view.L('1. BPE 빈도 기반 반복 병합: "cell"이 1토큰이 되는 과정', '1. BPE frequency merge: turning "cell" into 1 token'), 1, { size: P.narrow ? 12 : 13, weight: 600, color: BLUE })
+
+    const s1 = phase(time, 3.0, 5.2) // c+e -> ce
+    const s2 = phase(time, 7.0, 9.2) // l+l -> ll
+    const s3 = phase(time, 11.2, 13.8) // ce+ll -> cell
+
+    if (!P.narrow) {
+      const stages = [
+        { label: view.L('초기 바이트 (4조각)', 'Initial bytes (4)'), alpha: 1, x0: x + 22 },
+        { label: view.L('1회 병합 (c+e → ce)', 'Merge 1 (c+e → ce)'), alpha: clamp((time - 2.6) / 0.8, 0, 1), x0: x + 196 },
+        { label: view.L('2회 병합 (l+l → ll)', 'Merge 2 (l+l → ll)'), alpha: clamp((time - 6.6) / 0.8, 0, 1), x0: x + 370 },
+        { label: view.L('최종 1토큰 (ID 4120)', 'Final 1 token (ID 4120)'), alpha: clamp((time - 10.8) / 0.8, 0, 1), x0: x + 536 },
+      ]
+      const cy = y + 66
+      // Stage 0
+      txt(pen, stages[0].x0, cy - 12, stages[0].label, 1, { size: 11, weight: 600, color: INK })
+      const b0 = [['c', '#99'], ['e', '#101'], ['l', '#108'], ['l', '#108']]
+      b0.forEach(([ch, id], i) => {
+        const g = (i < 2 && time >= 2.2 && time < 4.8) ? flash(time, 3.4, 1.3) : 0
+        chip(pen, stages[0].x0 + i * 36, cy, 32, 42, ch, id, BLUE, g, 1)
+      })
+      // Arrow 0->1
+      if (stages[1].alpha > 0) {
+        txt(pen, stages[1].x0 - 18, cy + 25, '→', stages[1].alpha, { size: 14, weight: 600, align: 'center', color: TEAL })
+        txt(pen, stages[1].x0, cy - 12, stages[1].label, stages[1].alpha, { size: 11, weight: 600, color: INK })
+        const g1 = (time >= 3.2 && time < 6.4) ? flash(time, 4.5, 1.4) : 0
+        const g2 = (time >= 6.4 && time < 8.6) ? flash(time, 7.4, 1.2) : 0
+        chip(pen, stages[1].x0, cy, 56, 42, 'ce', '#312', TEAL, g1, stages[1].alpha)
+        chip(pen, stages[1].x0 + 62, cy, 34, 42, 'l', '#108', BLUE, g2, stages[1].alpha)
+        chip(pen, stages[1].x0 + 100, cy, 34, 42, 'l', '#108', BLUE, g2, stages[1].alpha)
+      }
+      // Arrow 1->2
+      if (stages[2].alpha > 0) {
+        txt(pen, stages[2].x0 - 18, cy + 25, '→', stages[2].alpha, { size: 14, weight: 600, align: 'center', color: TEAL })
+        txt(pen, stages[2].x0, cy - 12, stages[2].label, stages[2].alpha, { size: 11, weight: 600, color: INK })
+        const g3 = (time >= 7.2 && time < 10.6) ? flash(time, 8.6, 1.4) : 0
+        const g4 = (time >= 10.6 && time < 13.0) ? flash(time, 11.6, 1.2) : 0
+        chip(pen, stages[2].x0, cy, 62, 42, 'ce', '#312', TEAL, g4, stages[2].alpha)
+        chip(pen, stages[2].x0 + 68, cy, 62, 42, 'll', '#405', TEAL, Math.max(g3, g4), stages[2].alpha)
+      }
+      // Arrow 2->3
+      if (stages[3].alpha > 0) {
+        txt(pen, stages[3].x0 - 18, cy + 25, '→', stages[3].alpha, { size: 14, weight: 600, align: 'center', color: TEAL })
+        txt(pen, stages[3].x0, cy - 12, stages[3].label, stages[3].alpha, { size: 11, weight: 600, color: GREEN })
+        const g5 = (time >= 11.4 && time < 15.0) ? flash(time, 13.0, 1.6) : 0
+        chip(pen, stages[3].x0, cy, 128, 42, 'cell', 'ID 4120', GREEN, g5, stages[3].alpha)
+      }
+
+      // Bottom note inside topBox
+      const ry = y + 132
+      pen.fillStyle = rgba(BLUE, 0.08)
+      pen.beginPath()
+      pen.roundRect(x + 20, ry, w - 40, 38, 8)
+      pen.fill()
+      const stepNote = time < 3.0
+        ? view.L('사전학습 문서에서 가장 자주 붙어 다니는 인접 글자 쌍을 먼저 찾는다', 'First locate the most frequent adjacent byte pairs across training documents')
+        : time < 11.0
+          ? view.L('고빈도 쌍(c+e, l+l)을 새 번호표로 합치면 전체 토큰 길이가 단계마다 줄어든다', 'Merging frequent pairs (c+e, l+l) into new IDs shortens the sequence step by step')
+          : view.L('고빈도 영어 단어 "cell"은 1토큰으로 압축되지만, 내부 철자 4개는 하나의 번호표 안에 묶인다', 'Frequent "cell" compresses to 1 token, hiding its 4 individual letters inside one ID')
+      txt(pen, x + w / 2, ry + 23, stepNote, 1, { size: 12, weight: 600, align: 'center', color: INK })
+    } else {
+      // Narrow 2x2 layout
+      const rows = [
+        { y: y + 48, lbl: view.L('초기: c + e + l + l (4조각)', 'Start: c + e + l + l (4)'), a: 1, items: [['c', 44], ['e', 44], ['l', 44], ['l', 44]], col: BLUE },
+        { y: y + 104, lbl: view.L('1~2회 병합: ce + ll (2조각)', 'Merges 1-2: ce + ll (2)'), a: clamp((time - 3.5) / 0.8, 0, 1), items: [['ce (#312)', 96], ['ll (#405)', 96]], col: TEAL },
+        { y: y + 160, lbl: view.L('최종 압축: cell (1토큰)', 'Final: cell (1 token)'), a: clamp((time - 10.8) / 0.8, 0, 1), items: [['cell (ID 4120)', 198]], col: GREEN },
+      ]
+      rows.forEach((r, ri) => {
+        if (r.a <= 0) return
+        txt(pen, x + 16, r.y, r.lbl, r.a, { size: 11, weight: 600, color: ri === 2 ? GREEN : INK })
+        let cx = x + 16
+        r.items.forEach(([lb, bw]) => {
+          const gl = ri === 2 && time >= 11.2 && time < 14.5 ? flash(time, 12.8, 1.5) : 0
+          chip(pen, cx, r.y + 8, bw, 32, lb, '', r.col, gl, r.a)
+          cx += bw + 8
+        })
+      })
+    }
+  }
+
+  function paintBottom(pen, time, view) {
+    const [x, y, w, h] = P.botBox
+    panel(pen, P.botBox, CORAL)
+    txt(pen, x + 16, y + 24, view.L('2. 같은 어휘집에서 언어와 기호별 토큰 점유 비교', '2. Token counts across English, gene symbol, and Korean'), 1, { size: P.narrow ? 12 : 13, weight: 600, color: CORAL })
+
+    const a1 = clamp((time - 14.5) / 0.9, 0, 1)
+    const a2 = clamp((time - 17.5) / 0.9, 0, 1)
+    const a3 = clamp((time - 20.5) / 0.9, 0, 1)
+
+    const examples = [
+      {
+        a: a1,
+        title: view.L('고빈도 영어 단어', 'High-frequency English'),
+        raw: '"gene"',
+        tokens: ['gene'],
+        count: view.L('1토큰', '1 token'),
+        note: view.L('UTF-8 1바이트, 영어 고빈도', '1-byte UTF-8, high freq'),
+        shortNote: view.L('영어 고빈도', 'High freq'),
+        col: GREEN,
+        tStart: 14.5,
+      },
+      {
+        a: a2,
+        title: view.L('유전자 기호와 숫자', 'Gene symbol & digit'),
+        raw: '"CDKN2A"',
+        tokens: ['CD', 'KN', '2A'],
+        count: view.L('3토큰', '3 tokens'),
+        note: view.L('기호와 숫자가 임의 조각으로 분리', 'Split into arbitrary chunks'),
+        shortNote: view.L('임의 조각 분리', 'Split chunks'),
+        col: BLUE,
+        tStart: 17.5,
+      },
+      {
+        a: a3,
+        title: view.L('한글 생명과학 용어', 'Korean biology term'),
+        raw: '"상동재조합"',
+        tokens: ['상', '동', '재', '조', '합(b1)', '합(b2)'],
+        count: view.L('6토큰', '6 tokens'),
+        note: view.L('UTF-8 3바이트 음절, 희귀 조합 분할', '3-byte UTF-8 syllables split'),
+        shortNote: view.L('3바이트 분할', '3-byte split'),
+        col: CORAL,
+        tStart: 20.5,
+      },
+    ]
+
+    if (!P.narrow) {
+      examples.forEach((ex, i) => {
+        if (ex.a <= 0) return
+        const ry = y + 46 + i * 48
+        txt(pen, x + 20, ry + 18, ex.title, ex.a, { size: 11, weight: 600, color: INK })
+        txt(pen, x + 20, ry + 34, ex.raw, ex.a, { size: 11, color: ex.col })
+
+        let cx = x + 158
+        const tw = ex.tokens.length <= 3 ? 62 : 58
+        ex.tokens.forEach((tk, ti) => {
+          const ta = clamp((time - (ex.tStart + ti * 0.22)) / 0.4, 0, 1)
+          const gl = ti === ex.tokens.length - 1 ? flash(time, ex.tStart + ex.tokens.length * 0.25 + 0.4, 1.0) : 0
+          chip(pen, cx, ry + 4, tw, 32, tk, '', ex.col, gl, ta)
+          cx += tw + 6
+        })
+
+        // Count badge on right
+        const bx = x + w - 144
+        pen.save()
+        pen.globalAlpha *= ex.a
+        pen.fillStyle = rgba(ex.col, 0.14)
+        pen.beginPath()
+        pen.roundRect(bx, ry + 4, 126, 32, 7)
+        pen.fill()
+        txt(pen, bx + 63, ry + 17, ex.count, 1, { size: 12, weight: 600, align: 'center', color: ex.col })
+        txt(pen, bx + 63, ry + 31, ex.shortNote, 0.85, { size: 11, align: 'center', color: INK })
+        pen.restore()
+      })
+    } else {
+      examples.forEach((ex, i) => {
+        if (ex.a <= 0) return
+        const ry = y + 46 + i * 94
+        txt(pen, x + 14, ry + 12, `${ex.title} ${ex.raw} → ${ex.count}`, ex.a, { size: 11, weight: 600, color: ex.col })
+        let cx = x + 14
+        let cy = ry + 20
+        const tw = ex.tokens.length <= 3 ? 82 : 44
+        ex.tokens.forEach((tk, ti) => {
+          const ta = clamp((time - (ex.tStart + ti * 0.2)) / 0.35, 0, 1)
+          chip(pen, cx, cy, tw, 28, tk, '', ex.col, 0, ta)
+          cx += tw + 5
+        })
+        txt(pen, x + 14, ry + 68, ex.note, ex.a, { size: 11, color: INK })
+      })
+    }
+  }
+
+  function paint(pen, time, view) {
+    const { W, H, bar } = P
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    paintTop(pen, time, view)
+    paintBottom(pen, time, view)
+
+    panel(pen, bar, TEAL)
+    const msg = P.narrow
+      ? time < 14.0
+        ? view.L('BPE는 잦은 글자 쌍을 묶어 1토큰으로 압축한다', 'BPE merges frequent pairs into 1 token')
+        : time < 22.5
+          ? view.L('유전자 기호와 한글은 여러 토큰으로 쪼개진다', 'Gene symbols & Korean split into more tokens')
+          : view.L('철자 세기와 유전자 검증은 파이썬으로 확인한다', 'Verify spelling & gene IDs with Python')
+      : time < 14.0
+        ? view.L('BPE는 자주 함께 나타나는 글자 쌍(c+e, l+l)을 반복 병합해 어휘집 번호표를 만든다', 'BPE repeatedly merges frequent pairs (c+e, l+l) to build vocabulary token IDs')
+        : time < 22.5
+          ? view.L('같은 어휘집에서도 영어 gene은 1토큰, CDKN2A는 3토큰, 상동재조합은 6토큰으로 분할된다', 'Under one vocabulary, "gene" is 1 token, CDKN2A is 3, and Korean "상동재조합" is 6')
+          : view.L('토큰 경계가 글자 경계와 다르므로 유전자 기호 대조와 문자열 세기는 파이썬 코드에 맡긴다', 'Because token boundaries differ from characters, run Python for exact gene-ID and letter counts')
+    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, msg, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 650] : [722, 476]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 14.0) return L('바이트 쌍 인코딩(BPE)은 문서에서 자주 붙어 다니는 글자 쌍을 반복 병합해 "cell" 같은 고빈도 단어를 하나의 번호표로 압축한다.', 'Byte-pair encoding (BPE) repeatedly merges frequent adjacent pairs, compressing common words like "cell" into a single token ID.')
+      if (time < 22.5) return L('같은 어휘집에 입력해도 영어 "gene"은 1토큰으로 묶이는 반면 유전자 기호 "CDKN2A"는 3토큰, 한글 의학 용어 "상동재조합"은 6토큰으로 잘게 나뉜다.', 'In the same vocabulary, English "gene" takes 1 token, gene symbol "CDKN2A" splits into 3, and Korean "상동재조합" expands into 6.')
+      return L('모델은 글자 하나씩이 아니라 압축된 토큰 덩어리로 문장을 읽으므로 철자 세기나 유전자 목록 중복 검사는 파이썬 실행으로 확인한다.', 'Because models read merged token chunks rather than single letters, spelling and gene-list checks belong to Python execution.')
+    },
+    alt: ({ L }) =>
+      L(
+        '상단에서 바이트 조각 c, e, l, l이 ce와 ll을 거쳐 단일 토큰 cell(ID 4120)로 병합되고, 하단에서 같은 BPE 어휘집이 영어 gene을 1토큰, 유전자 기호 CDKN2A를 3토큰, 한글 상동재조합을 6토큰으로 분할하는 비교',
+        'Top: byte chunks c, e, l, l merge via ce and ll into one token "cell" (ID 4120). Bottom: the same BPE vocabulary splits English "gene" into 1 token, "CDKN2A" into 3 tokens, and Korean "상동재조합" into 6 tokens.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

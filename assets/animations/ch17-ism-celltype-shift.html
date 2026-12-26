@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNA 가상 변이 스캔(ISM)과 세포주(K562) 대 태아 뇌 분포 이동</title>
+</head>
+<body>
+<noscript><img src="ch17-ism-celltype-shift.png" alt="DNA 조절 서열의 각 염기를 하나씩 가상 치환해 예측 발현 변화량(ISM)을 스캔하는 과정과, 백혈병 세포주 K562에서 높은 일치도를 보인 모델이 태아 뇌 신경세포 인핸서로 옮겨 가면 세포 맥락 차이로 예측 오차가 벌어지는 분포 이동 비교" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 17장. DNA 가상 변이 스캔(ISM, In Silico Mutagenesis)과 세포주(K562) 대 태아 뇌 분포 이동(Distribution Shift).
+ *
+ * 상단: 12bp 조절 DNA 서열(CACGTG E-box 모티프 포함)을 따라 커서가 한 염기씩 이동하며
+ *       나머지 3개 염기로 가상 치환했을 때 예측 발현 변화량(모의 프로파일)을 계산한다.
+ * 하단: 학습 세포주(K562)에서는 예측과 실측이 가깝게 맞물리지만, 염색질 열림과 전사 인자가 다른
+ *       태아 뇌 신경세포(Fetal brain neuron) 인핸서로 옮겨 가면 오차가 벌어지는 분포 이동을 대비한다.
+ */
+(() => {
+  const { clamp, mix, phase, flash } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const BASE_COL = {
+    A: [58, 142, 128],
+    C: [92, 126, 178],
+    G: [214, 150, 20],
+    T: [214, 106, 84],
+  }
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  // 12-nt regulatory motif containing E-box (C A C G T G) at indices 3..8
+  const SEQ = ['G', 'T', 'A', 'C', 'A', 'C', 'G', 'T', 'G', 'A', 'C', 'T']
+  // Simulated ISM relative impact magnitude (0..1) — core E-box positions 3..8 have high drop
+  const IMPACT = [0.12, 0.16, 0.22, 0.78, 0.88, 0.94, 0.92, 0.85, 0.76, 0.24, 0.15, 0.11]
+  const ALTS = { A: 'G', C: 'T', G: 'A', T: 'C' }
+
+  // Simulated paired (pred, obs) points for K562 (tight diagonal) vs Fetal brain neuron (dispersed)
+  const K562_PTS = [
+    [0.14, 0.16], [0.24, 0.21], [0.35, 0.39], [0.46, 0.43],
+    [0.57, 0.60], [0.68, 0.65], [0.78, 0.81], [0.87, 0.84],
+  ]
+  const BRAIN_PTS = [
+    [0.18, 0.56], [0.27, 0.78], [0.38, 0.22], [0.49, 0.82],
+    [0.58, 0.30], [0.70, 0.36], [0.79, 0.48], [0.86, 0.28],
+  ]
+
+  const END = 28
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 660 : 476
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [16, 14, 690, 190],
+        leftBox: [16, 214, 338, 198],
+        rightBox: [368, 214, 338, 198],
+        bar: [16, 424, 690, 40],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font,
+        topBox: [12, 10, 326, 206],
+        leftBox: [12, 224, 326, 178],
+        rightBox: [12, 410, 326, 188],
+        bar: [12, 606, 326, 44],
+      }
+    }
+  }
+
+  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function panel(pen, [x, y, w, h], tint) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.15)'
+    pen.shadowBlur = 9
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = rgba(tint, 0.42)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.stroke()
+    pen.fillStyle = rgba(tint, 0.85)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
+    pen.fill()
+  }
+
+  function paintTop(pen, time, view) {
+    const [x, y, w, h] = P.topBox
+    panel(pen, P.topBox, BLUE)
+    txt(
+      pen,
+      x + 16,
+      y + 22,
+      P.narrow
+        ? view.L('1. 가상 변이 스캔(ISM) 모의 프로파일', '1. ISM simulated sensitivity profile')
+        : view.L('1. 가상 변이 스캔(ISM): 염기 치환별 예측 발현 변화 (모의 프로파일)', '1. In silico mutagenesis (ISM): simulated sensitivity profile'),
+      1,
+      { size: P.narrow ? 11 : 13, weight: 600, color: BLUE }
+    )
+
+    // Scan cursor progresses across 12 positions between t=1.0 and t=13.0
+    const scanProg = phase(time, 1.0, 13.0)
+    const activeIdx = Math.min(SEQ.length - 1, Math.floor(scanProg * SEQ.length))
+    const scanning = time >= 1.0 && time <= 13.5
+
+    const padL = P.narrow ? 18 : 34
+    const cellGap = P.narrow ? 3 : 8
+    const cellW = P.narrow ? 21 : 46
+    const cellH = 26
+    const seqY = y + 60
+    const totalW = SEQ.length * cellW + (SEQ.length - 1) * cellGap
+    const startX = x + (w - totalW) / 2
+
+    // Highlight E-box motif bracket (indices 3..8)
+    const mX1 = startX + 3 * (cellW + cellGap) - 3
+    const mW = 6 * cellW + 5 * cellGap + 6
+    pen.fillStyle = rgba(TEAL, 0.08)
+    pen.strokeStyle = rgba(TEAL, 0.45)
+    pen.lineWidth = 1
+    pen.setLineDash([3, 3])
+    pen.beginPath()
+    pen.roundRect(mX1, seqY - 8, mW, cellH + 14, 6)
+    pen.fill()
+    pen.stroke()
+    pen.setLineDash([])
+    txt(pen, mX1 + mW / 2, seqY - 14, view.L('전사 인자 결합 모티프 (CACGTG)', 'TF motif (CACGTG)'), 0.92, { size: 11, weight: 600, align: 'center', color: TEAL })
+
+    // Draw 12 DNA base tiles
+    SEQ.forEach((base, i) => {
+      const bx = startX + i * (cellW + cellGap)
+      const isCur = scanning && i === activeIdx
+      const showAlt = isCur && ((time * 3) % 1 > 0.45)
+      const shownBase = showAlt ? ALTS[base] : base
+      const col = BASE_COL[shownBase]
+      pen.fillStyle = isCur ? rgba(MARK, 0.55) : rgba(col, 0.2)
+      pen.strokeStyle = isCur ? rgba(DEEP, 0.98) : rgba(col, 0.88)
+      pen.lineWidth = isCur ? 2 : 1.2
+      pen.beginPath()
+      pen.roundRect(bx, seqY, cellW, cellH, 5)
+      pen.fill()
+      pen.stroke()
+      txt(pen, bx + cellW / 2, seqY + 19, shownBase, 1, { size: P.narrow ? 11 : 13, weight: 700, align: 'center', color: INK })
+    })
+
+    // ISM impact bars underneath each position
+    const barTop = seqY + cellH + 22
+    const barMaxH = P.narrow ? 56 : 56
+    // Baseline
+    pen.strokeStyle = rgba(INK, 0.35)
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.moveTo(startX - 4, barTop)
+    pen.lineTo(startX + totalW + 4, barTop)
+    pen.stroke()
+    txt(pen, startX, barTop - 5, view.L('변이 시 예측 발현 감소 (아래로 클수록 민감)', 'Predicted expression drop on mutation'), 0.88, { size: 11, color: INK })
+
+    SEQ.forEach((_, i) => {
+      const reveal = clamp((scanProg * SEQ.length - i) / 0.6, 0, 1)
+      if (reveal <= 0) return
+      const bx = startX + i * (cellW + cellGap)
+      const bh = IMPACT[i] * barMaxH * reveal
+      const isCore = i >= 3 && i <= 8
+      const barCol = isCore ? CORAL : BLUE
+      pen.fillStyle = rgba(barCol, isCore ? 0.78 : 0.42)
+      pen.strokeStyle = rgba(barCol, 0.95)
+      pen.lineWidth = 1
+      pen.beginPath()
+      pen.roundRect(bx + 3, barTop + 2, cellW - 6, Math.max(4, bh), 3)
+      pen.fill()
+      pen.stroke()
+    })
+
+    if (P.narrow) {
+      txt(pen, x + w / 2, y + h - 10, view.L('모티프 핵심 자리 치환 시 큰 변화 감지', 'Strong drop at core motif positions'), 0.9, { size: 11, weight: 600, align: 'center', color: CORAL })
+    } else if (time >= 11.5) {
+      const aNote = clamp((time - 11.5) / 0.8, 0, 1)
+      txt(pen, x + w - 22, barTop + barMaxH - 6, view.L('모의 프로파일(상대 민감도)', 'Simulated relative sensitivity'), aNote, { size: 11, align: 'right', color: INK })
+    }
+  }
+
+  function paintScatter(pen, box, title, subtitle, pts, tint, revealStart, time, view, noteText) {
+    const [x, y, w, h] = box
+    panel(pen, box, tint)
+    const a = clamp((time - revealStart) / 0.9, 0.25, 1)
+    txt(pen, x + 16, y + 23, title, 1, { size: P.narrow ? 11 : 12, weight: 600, color: tint })
+    txt(pen, x + 16, y + 40, subtitle, 0.88, { size: 11, color: INK })
+
+    // Plot area
+    const px = x + 38
+    const py = y + 52
+    const pw = P.narrow ? w - 62 : w - 148
+    const ph = h - (P.narrow ? 78 : 74)
+
+    pen.save()
+    pen.globalAlpha *= a
+    pen.fillStyle = rgba(tint, 0.05)
+    pen.strokeStyle = rgba(INK, 0.35)
+    pen.lineWidth = 1.1
+    pen.fillRect(px, py, pw, ph)
+    pen.strokeRect(px, py, pw, ph)
+
+    // Ideal y=x diagonal
+    pen.strokeStyle = rgba(INK, 0.35)
+    pen.setLineDash([4, 3])
+    pen.beginPath()
+    pen.moveTo(px, py + ph)
+    pen.lineTo(px + pw, py)
+    pen.stroke()
+    pen.setLineDash([])
+
+    // Axis labels (no fabricated numeric ticks)
+    txt(pen, px + pw / 2, py + ph + 15, view.L('모델 예측 (모의)', 'Model pred (sim.)'), 0.85, { size: 11, align: 'center', color: INK })
+    pen.save()
+    pen.translate(px - 14, py + ph / 2)
+    pen.rotate(-Math.PI / 2)
+    txt(pen, 0, 0, view.L('실험 실측', 'Observed'), 0.85, { size: 11, align: 'center', color: INK })
+    pen.restore()
+
+    // Plot points
+    pts.forEach(([vx, vy], i) => {
+      const pa = clamp((time - (revealStart + 0.5 + i * 0.28)) / 0.45, 0, 1)
+      if (pa <= 0) return
+      const cx = px + vx * pw
+      const cy = py + (1 - vy) * ph
+      // Residual line to diagonal
+      const diagY = py + (1 - vx) * ph
+      pen.strokeStyle = rgba(tint, 0.45 * pa)
+      pen.lineWidth = 1.1
+      pen.beginPath()
+      pen.moveTo(cx, cy)
+      pen.lineTo(cx, diagY)
+      pen.stroke()
+      pen.fillStyle = rgba(tint, 0.9 * pa)
+      pen.beginPath()
+      pen.arc(cx, cy, 4.2, 0, Math.PI * 2)
+      pen.fill()
+    })
+
+    // Right-hand callout badge in wide mode
+    if (!P.narrow) {
+      const bx = px + pw + 12
+      const bw = x + w - bx - 12
+      pen.fillStyle = rgba(tint, 0.12)
+      pen.strokeStyle = rgba(tint, 0.65)
+      pen.lineWidth = 1
+      pen.beginPath()
+      pen.roundRect(bx, py + 12, bw, ph - 24, 8)
+      pen.fill()
+      pen.stroke()
+      noteText.forEach((line, li) => {
+        txt(pen, bx + bw / 2, py + 34 + li * 19, line, 1, { size: 11, weight: li === 0 ? 600 : 400, align: 'center', color: li === 0 ? tint : INK })
+      })
+    }
+    pen.restore()
+  }
+
+  function paint(pen, time, view) {
+    const { W, H, bar } = P
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    paintTop(pen, time, view)
+
+    paintScatter(
+      pen,
+      P.leftBox,
+      view.L('2A. 학습 환경 내부: K562 백혈병 세포주', '2A. In-distribution: K562 cell line'),
+      view.L('대량 측정 데이터가 집중된 표준 세포주', 'Data-rich standard leukemia line'),
+      K562_PTS,
+      GREEN,
+      13.5,
+      time,
+      view,
+      [
+        view.L('분포 일치', 'Same context'),
+        view.L('염색질 열림', 'Chromatin match'),
+        view.L('예측과 실측', 'Tight fit to'),
+        view.L('높은 일치도', 'observed data'),
+      ]
+    )
+
+    paintScatter(
+      pen,
+      P.rightBox,
+      view.L('2B. 분포 이동: 태아 뇌 신경세포 인핸서', '2B. Distribution shift: fetal brain neuron'),
+      view.L('열린 염색질과 전사 인자 조합이 다른 조직', 'Distinct chromatin & TF regulators'),
+      BRAIN_PTS,
+      CORAL,
+      18.5,
+      time,
+      view,
+      [
+        view.L('분포 이동', 'Context shift'),
+        view.L('세포 맥락 변경', 'New TF set'),
+        view.L('같은 DNA라도', 'Same DNA,'),
+        view.L('예측 오차 급증', 'large error'),
+      ]
+    )
+
+    panel(pen, bar, TEAL)
+    const msg = P.narrow
+      ? time < 13.5
+        ? view.L('ISM은 각 염기를 바꿔 민감한 모티프를 찾는다', 'ISM scans each base to locate sensitive motifs')
+        : time < 19.0
+          ? view.L('학습 세포주 K562에서는 예측과 실측이 잘 맞는다', 'Predictions match well inside K562')
+          : view.L('태아 뇌로 옮기면 세포 맥락 차이로 오차가 커진다', 'Shifting to fetal brain widens prediction error')
+      : time < 13.5
+        ? view.L('가상 변이 스캔(ISM)은 서열의 한 염기씩 바꿔 모델이 어떤 조절 모티프에 민감한지 가려낸다', 'In silico mutagenesis mutates one base at a time to map sensitive regulatory motifs')
+        : time < 19.0
+          ? view.L('데이터가 풍부한 K562 세포주 안에서는 예측과 실측이 대각선에 가깝게 모인다 (모의 데이터)', 'Inside data-rich K562 cells, predicted and observed effects track closely (simulated)')
+          : view.L('같은 DNA라도 K562에서 태아 뇌 신경세포로 옮기면 분포 이동이 생겨 외부 조직 검증이 필수다', 'Even for identical DNA, moving from K562 to fetal brain causes distribution shift')
+    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, msg, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 660] : [722, 476]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 13.5) return L('DNA 조절 서열에서 한 염기씩 가상 치환해 본다고 가정해 보자. 가상 변이 스캔(ISM)은 전사 인자 결합 모티프(CACGTG) 핵심 자리를 건드릴 때 예측 발현이 크게 떨어지는 지점을 찾아낸다.', 'Suppose we mutate a regulatory DNA sequence one base at a time. In silico mutagenesis (ISM) pinpoints sensitive core positions inside a transcription-factor motif.')
+      if (time < 19.0) return L('모델이 대규모로 학습한 K562 백혈병 세포주 안에서는 예측과 실측이 대각선 부근에 가깝게 모인다(모의 프로파일).', 'Inside the data-rich K562 cell line used for training, predictions and observations align near the diagonal (simulated profile).')
+      return L('그러나 같은 DNA 서열이라도 염색질 상태와 전사 인자가 다른 태아 뇌 신경세포 인핸서로 옮겨 가면 분포 이동 때문에 오차가 벌어진다. 세포주 점수만 보고 임상 조직 성능을 단정해서는 안 된다.', 'Yet moving the same DNA sequence to fetal brain neurons introduces distribution shift because chromatin and transcription factors differ, so cell-line accuracy cannot guarantee tissue transfer.')
+    },
+    alt: ({ L }) =>
+      L(
+        '상단의 12bp 조절 DNA 서열에서 CACGTG 모티프의 각 염기를 치환해 민감도를 계산하는 가상 변이 스캔(ISM) 모의 프로파일과, 하단의 K562 세포주 내부 일치도 대 태아 뇌 신경세포 분포 이동 오차 비교',
+        'Top: simulated in silico mutagenesis (ISM) scanning a 12bp DNA sequence across a CACGTG motif. Bottom: tight prediction fit in K562 cells versus wide distribution-shift error in fetal brain neurons.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>

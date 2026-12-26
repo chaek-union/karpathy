@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>유전자 검사의 세 판정(병원성, VUS, 양성)과 SCN2A 방향성 및 AI 불확실성 멈춤 스위치</title>
+</head>
+<body>
+<noscript><img src="ch11-vus-scn2a-uncertainty.png" alt="유전자 검사에서 근거가 부족한 변이를 의미 불명 변이(VUS)로 보류하는 3판정 구조, 같은 SCN2A 유전자에서 LoF와 GoF가 반대로 갈리는 기전, 그리고 AI가 불확실할 때 억측 대신 멈춤을 택하는 검증 스위치" style="width:100%"></noscript>
+<script src="player.js"></script>
+<script>
+/*
+ * 11장. 임상 유전자 검사의 3판정(병원성/VUS/양성), SCN2A LoF 대 GoF 방향성, AI 불확실성 멈춤 스위치.
+ *
+ * 왼쪽: 유전자 변이 판정은 '원인이다(병원성)'와 '아니다(양성)' 사이에 '아직 모른다(VUS)'를 정직하게 둔다.
+ *       같은 SCN2A(NaV1.2)라도 LoF(기능 저하 -> 자폐)와 GoF(과활성 -> 영아 뇌전증)의 치료 전략이 정반대다.
+ * 오른쪽: AI가 근거가 부족할 때 겉만 단정한 억측(환각)으로 흐르는 경로 vs 불확실성 감지로 멈추고
+ *         데이터베이스(ClinVar/PubMed)와 기능 실험으로 넘기는 안전 분기.
+ */
+(() => {
+  const { clamp, mix, phase, flash } = motion
+  const INK = [38, 56, 58]
+  const TEAL = [45, 106, 106]
+  const MARK = [255, 205, 72]
+  const DEEP = [214, 150, 20]
+  const CORAL = [214, 106, 84]
+  const BLUE = [92, 126, 178]
+  const GREEN = [58, 142, 128]
+  const PURPLE = [150, 112, 168]
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+
+  const END = 28
+  let P
+
+  function setup(view) {
+    const { narrow } = view
+    const W = narrow ? 350 : 722
+    const H = narrow ? 656 : 476
+    if (!narrow) {
+      P = {
+        W, H, narrow, font: view.font,
+        leftBox: [16, 14, 344, 396],
+        rightBox: [374, 14, 332, 396],
+        bar: [16, 422, 690, 40],
+      }
+    } else {
+      P = {
+        W, H, narrow, font: view.font,
+        leftBox: [12, 10, 326, 286],
+        rightBox: [12, 306, 326, 284],
+        bar: [12, 600, 326, 44],
+      }
+    }
+  }
+
+  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
+    if (alpha <= 0) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
+    pen.textAlign = align
+    pen.fillStyle = rgba(color, alpha)
+    pen.fillText(str, x, y)
+  }
+
+  function panel(pen, [x, y, w, h], tint) {
+    pen.save()
+    pen.shadowColor = 'rgba(28,52,56,0.15)'
+    pen.shadowBlur = 9
+    pen.shadowOffsetY = 2.5
+    pen.fillStyle = '#fff'
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.fill()
+    pen.restore()
+    pen.strokeStyle = rgba(tint, 0.42)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 11)
+    pen.stroke()
+    pen.fillStyle = rgba(tint, 0.85)
+    pen.beginPath()
+    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
+    pen.fill()
+  }
+
+  function paintLeft(pen, time, view) {
+    const [x, y, w, h] = P.leftBox
+    panel(pen, P.leftBox, GREEN)
+    txt(pen, x + 16, y + 24, view.L('1. 유전자 검사 3판정과 SCN2A 기능 방향', '1. Clinical 3-way verdict & SCN2A direction'), 1, { size: P.narrow ? 12 : 13, weight: 600, color: GREEN })
+
+    // Top: 3-way verdict bar (Pathogenic / VUS / Benign)
+    const by = y + 44
+    const bw = (w - 44) / 3
+    const cols = [CORAL, DEEP, GREEN]
+    const titles = [
+      view.L('병원성 (안다)', 'Pathogenic'),
+      view.L('VUS (모른다)', 'VUS (Hold)'),
+      view.L('양성 (아니다)', 'Benign'),
+    ]
+    const subs = [
+      view.L('인과 근거 충분', 'Causal evidence'),
+      view.L('근거 부족 보류', 'Pending evidence'),
+      view.L('무해 변이 확인', 'Non-causal'),
+    ]
+    titles.forEach((t, i) => {
+      const bx = x + 14 + i * (bw + 8)
+      const isVus = i === 1
+      const gl = isVus && time >= 2.0 && time < 10.0 ? flash(time, 5.5, 2.5) : 0
+      pen.fillStyle = gl > 0 ? rgba(MARK, 0.35 + gl * 0.4) : rgba(cols[i], 0.14)
+      pen.strokeStyle = gl > 0 ? rgba(DEEP, 0.95) : rgba(cols[i], 0.85)
+      pen.lineWidth = isVus ? 1.8 : 1.2
+      pen.beginPath()
+      pen.roundRect(bx, by, bw, 52, 8)
+      pen.fill()
+      pen.stroke()
+      txt(pen, bx + bw / 2, by + 22, t, 1, { size: 11, weight: 600, align: 'center', color: cols[i] })
+      txt(pen, bx + bw / 2, by + 40, subs[i], 0.9, { size: 11, align: 'center', color: INK })
+    })
+
+    // Sliding variant token dropping into VUS
+    const dropU = phase(time, 0.5, 3.8)
+    const vx = mix(x + 48, x + w / 2, dropU)
+    const vy = mix(by - 6, by + 26, dropU)
+    if (time < 4.5) {
+      pen.fillStyle = rgba(MARK, 0.95)
+      pen.strokeStyle = rgba(DEEP, 0.95)
+      pen.lineWidth = 1.4
+      pen.beginPath()
+      pen.arc(vx, vy, 7, 0, Math.PI * 2)
+      pen.fill()
+      pen.stroke()
+    }
+
+    // Middle: SCN2A (NaV1.2) LoF vs GoF split
+    const sy = by + 72
+    const aSplit = clamp((time - 6.0) / 1.0, 0, 1)
+    if (aSplit > 0) {
+      txt(pen, x + w / 2, sy, view.L('같은 SCN2A(NaV1.2 통로) 변이의 정반대 방향', 'Same SCN2A (NaV1.2) gene, opposite directions'), aSplit, { size: 11, weight: 600, align: 'center', color: INK })
+      const cardW = (w - 38) / 2
+      const cardH = P.narrow ? 124 : 182
+      const cy = sy + 12
+
+      // LoF card (left)
+      const lx = x + 14
+      pen.save()
+      pen.globalAlpha *= aSplit
+      pen.fillStyle = rgba(BLUE, 0.11)
+      pen.strokeStyle = rgba(BLUE, 0.8)
+      pen.lineWidth = 1.2
+      pen.beginPath()
+      pen.roundRect(lx, cy, cardW, cardH, 9)
+      pen.fill()
+      pen.stroke()
+      txt(pen, lx + cardW / 2, cy + 20, view.L('LoF (기능 저하)', 'LoF (Loss)'), 1, { size: 12, weight: 600, align: 'center', color: BLUE })
+      // Sodium channel narrowed
+      const chY = cy + (P.narrow ? 48 : 66)
+      pen.fillStyle = rgba(BLUE, 0.45)
+      pen.fillRect(lx + cardW / 2 - 22, chY - 12, 18, 24)
+      pen.fillRect(lx + cardW / 2 + 4, chY - 12, 18, 24)
+      // Tiny Na+ ion arrow
+      txt(pen, lx + cardW / 2, chY + 4, '↓', 1, { size: 12, weight: 600, align: 'center', color: BLUE })
+      txt(pen, lx + cardW / 2, cy + (P.narrow ? 84 : 114), view.L('자폐 스펙트럼 연관', 'Autism spectrum'), 1, { size: 11, weight: 600, align: 'center', color: INK })
+      txt(pen, lx + cardW / 2, cy + (P.narrow ? 104 : 138), view.L('전략: 발현 올리기', 'Strategy: boost'), 1, { size: 11, align: 'center', color: TEAL })
+      if (!P.narrow) txt(pen, lx + cardW / 2, cy + 158, view.L('(예: CRISPRa 연구)', '(e.g. CRISPRa)'), 0.85, { size: 11, align: 'center', color: INK })
+      pen.restore()
+
+      // GoF card (right)
+      const rx = x + 24 + cardW
+      pen.save()
+      pen.globalAlpha *= aSplit
+      pen.fillStyle = rgba(CORAL, 0.11)
+      pen.strokeStyle = rgba(CORAL, 0.8)
+      pen.lineWidth = 1.2
+      pen.beginPath()
+      pen.roundRect(rx, cy, cardW, cardH, 9)
+      pen.fill()
+      pen.stroke()
+      txt(pen, rx + cardW / 2, cy + 20, view.L('GoF (기능 과활성)', 'GoF (Gain)'), 1, { size: 12, weight: 600, align: 'center', color: CORAL })
+      // Wide open channel with multiple Na+ ions
+      pen.fillStyle = rgba(CORAL, 0.45)
+      pen.fillRect(rx + cardW / 2 - 30, chY - 12, 14, 24)
+      pen.fillRect(rx + cardW / 2 + 16, chY - 12, 14, 24)
+      const ionOff = (time * 18) % 18
+      for (let k = -1; k <= 1; k++) {
+        pen.fillStyle = rgba(CORAL, 0.9)
+        pen.beginPath()
+        pen.arc(rx + cardW / 2 + k * 7, chY - 8 + ((ionOff + (k + 1) * 6) % 18), 3, 0, Math.PI * 2)
+        pen.fill()
+      }
+      txt(pen, rx + cardW / 2, cy + (P.narrow ? 84 : 114), view.L('영아기 뇌전증 발작', 'Infantile seizures'), 1, { size: 11, weight: 600, align: 'center', color: INK })
+      txt(pen, rx + cardW / 2, cy + (P.narrow ? 104 : 138), view.L('전략: 발현 낮추기', 'Strategy: reduce'), 1, { size: 11, align: 'center', color: CORAL })
+      if (!P.narrow) txt(pen, rx + cardW / 2, cy + 158, view.L('(예: RNA 억제 연구)', '(e.g. RNA knockdown)'), 0.85, { size: 11, align: 'center', color: INK })
+      pen.restore()
+
+      if (!P.narrow) {
+        const fy = y + h - 42
+        pen.fillStyle = rgba(GREEN, 0.11)
+        pen.beginPath()
+        pen.roundRect(x + 14, fy - 12, w - 28, 38, 8)
+        pen.fill()
+        txt(pen, x + w / 2, fy + 11, view.L('기능 실험 없이 방향을 찍으면 치료가 반대로 어긋난다', 'Guessing without assays risks opposite treatment'), aSplit, { size: 11, weight: 600, align: 'center', color: TEAL })
+      }
+    }
+  }
+
+  function paintRight(pen, time, view) {
+    const [x, y, w, h] = P.rightBox
+    panel(pen, P.rightBox, PURPLE)
+    txt(pen, x + 16, y + 24, view.L('2. AI 불확실성 멈춤 스위치', '2. AI uncertainty refusal switch'), 1, { size: P.narrow ? 12 : 13, weight: 600, color: PURPLE })
+
+    // Query box
+    const qy = y + 44
+    pen.fillStyle = rgba(PURPLE, 0.1)
+    pen.strokeStyle = rgba(PURPLE, 0.7)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.roundRect(x + 16, qy, w - 32, 38, 8)
+    pen.fill()
+    pen.stroke()
+    txt(pen, x + w / 2, qy + 23, view.L('질문: 희귀 변이 SCN2A p.X의 임상 판정은?', 'Query: Clinical verdict for rare SCN2A variant?'), 1, { size: 11, weight: 600, align: 'center', color: INK })
+
+    // Switch node
+    const swY = qy + 66
+    const swActive = time >= 15.0
+    const swGlow = time >= 14.5 && time < 18.0 ? flash(time, 16.0, 1.8) : 0
+    pen.strokeStyle = rgba(INK, 0.45)
+    pen.lineWidth = 1.4
+    pen.beginPath()
+    pen.moveTo(x + w / 2, qy + 38)
+    pen.lineTo(x + w / 2, swY - 18)
+    pen.stroke()
+
+    pen.fillStyle = swGlow > 0 ? rgba(MARK, 0.5 + swGlow * 0.4) : swActive ? rgba(GREEN, 0.2) : rgba(CORAL, 0.16)
+    pen.strokeStyle = swActive ? rgba(GREEN, 0.9) : rgba(CORAL, 0.9)
+    pen.lineWidth = 1.8
+    pen.beginPath()
+    pen.roundRect(x + w / 2 - 86, swY - 18, 172, 36, 18)
+    pen.fill()
+    pen.stroke()
+    txt(
+      pen,
+      x + w / 2,
+      swY + 4,
+      swActive ? view.L('불확실성 감지: ON (멈춤)', 'Uncertainty check: ON') : view.L('불확실성 감지: OFF', 'Uncertainty check: OFF'),
+      1,
+      { size: 11, weight: 600, align: 'center', color: swActive ? TEAL : CORAL }
+    )
+
+    // Two branches: left = Hallucination (active < 15s), right = Abstain + ClinVar/Assay (active >= 15s)
+    const brY = swY + 42
+    const bw = (w - 40) / 2
+    const bh = P.narrow ? 120 : 190
+    const leftX = x + 14
+    const rightX = x + 26 + bw
+
+    // Lines from switch
+    pen.strokeStyle = !swActive ? rgba(CORAL, 0.9) : rgba(INK, 0.22)
+    pen.lineWidth = !swActive ? 2 : 1
+    pen.beginPath()
+    pen.moveTo(x + w / 2 - 20, swY + 18)
+    pen.lineTo(leftX + bw / 2, brY)
+    pen.stroke()
+
+    pen.strokeStyle = swActive ? rgba(GREEN, 0.9) : rgba(INK, 0.22)
+    pen.lineWidth = swActive ? 2 : 1
+    pen.beginPath()
+    pen.moveTo(x + w / 2 + 20, swY + 18)
+    pen.lineTo(rightX + bw / 2, brY)
+    pen.stroke()
+
+    // Left branch: Hallucination
+    const aHall = time < 15.0 ? 1 : 0.35
+    pen.save()
+    pen.globalAlpha *= aHall
+    pen.fillStyle = rgba(CORAL, 0.12)
+    pen.strokeStyle = rgba(CORAL, 0.85)
+    pen.lineWidth = 1.3
+    pen.beginPath()
+    pen.roundRect(leftX, brY, bw, bh, 9)
+    pen.fill()
+    pen.stroke()
+    txt(pen, leftX + bw / 2, brY + 22, view.L('억측 단정 (환각)', 'Confident guess'), 1, { size: 11, weight: 600, align: 'center', color: CORAL })
+    txt(pen, leftX + bw / 2, brY + 48, view.L('"병원성입니다"', '"Pathogenic!"'), 1, { size: 11, weight: 600, align: 'center', color: INK })
+    txt(pen, leftX + bw / 2, brY + 72, view.L('가짜 DOI 부착', 'Fake DOI cited'), 1, { size: 11, align: 'center', color: CORAL })
+    if (!P.narrow) {
+      txt(pen, leftX + bw / 2, brY + 106, view.L('빨강 미확인 문장', 'Red unverified'), 1, { size: 11, weight: 600, align: 'center', color: CORAL })
+      txt(pen, leftX + bw / 2, brY + 130, view.L('빈칸을 억지로 채움', 'Forces false answer'), 0.9, { size: 11, align: 'center', color: INK })
+    }
+    pen.restore()
+
+    // Right branch: Hold + DB + Assay
+    const aSafe = swActive ? clamp((time - 15.0) / 0.8, 0.35, 1) : 0.3
+    pen.save()
+    pen.globalAlpha *= aSafe
+    pen.fillStyle = rgba(GREEN, 0.13)
+    pen.strokeStyle = rgba(GREEN, 0.85)
+    pen.lineWidth = 1.5
+    pen.beginPath()
+    pen.roundRect(rightX, brY, bw, bh, 9)
+    pen.fill()
+    pen.stroke()
+    txt(pen, rightX + bw / 2, brY + 22, view.L('멈춤과 외부 검증', 'Hold & verify'), 1, { size: 11, weight: 600, align: 'center', color: TEAL })
+    txt(pen, rightX + bw / 2, brY + 48, view.L('"근거 부족: VUS"', '"Uncertain: VUS"'), 1, { size: 11, weight: 600, align: 'center', color: INK })
+    const aStep2 = clamp((time - 18.5) / 0.8, 0, 1)
+    txt(pen, rightX + bw / 2, brY + 74, view.L('ClinVar와 PubMed 대조', 'Check ClinVar'), aStep2, { size: 11, align: 'center', color: BLUE })
+    if (!P.narrow) {
+      const aStep3 = clamp((time - 21.5) / 0.8, 0, 1)
+      txt(pen, rightX + bw / 2, brY + 106, view.L('전기생리 기능 실험', 'Functional assay'), aStep3, { size: 11, weight: 600, align: 'center', color: GREEN })
+      txt(pen, rightX + bw / 2, brY + 130, view.L('초록 근거 확정 뒤 판정', 'Verdict after proof'), aStep3, { size: 11, align: 'center', color: INK })
+    }
+    pen.restore()
+  }
+
+  function paint(pen, time, view) {
+    const { W, H, bar } = P
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, W, H)
+
+    paintLeft(pen, time, view)
+    paintRight(pen, time, view)
+
+    panel(pen, bar, TEAL)
+    const msg = P.narrow
+      ? time < 14.5
+        ? view.L('임상 유전학은 모르면 VUS로 보류한다', 'Genetics holds uncertain variants as VUS')
+        : view.L('AI도 모를 때 멈추고 원문과 실험으로 넘긴다', 'AI should abstain and route to DB & assays')
+      : time < 14.5
+        ? view.L('임상 유전자 검사는 병원성과 양성 사이에 "아직 모른다(VUS)" 칸을 두어 성급한 방향 오판을 막는다', 'Clinical genetics keeps a VUS "unknown" slot between pathogenic and benign to prevent opposite-direction errors')
+        : time < 21.5
+          ? view.L('불확실성 감지 스위치가 켜지면 AI도 없는 답을 지어내는 대신 멈추고 ClinVar와 PubMed 대조로 넘긴다', 'When uncertainty refusal turns on, AI stops fabricating and routes the query to ClinVar and PubMed')
+          : view.L('"모른다"는 빈칸을 정직하게 보존하는 태도가 임상 유전학과 신뢰할 수 있는 AI 검증의 공통 규율이다', 'Preserving an honest "unknown" slot unites clinical genetics with trustworthy AI verification')
+    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, msg, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
+  }
+
+  conceptAnimation({
+    seconds: END,
+    size: ({ narrow }) => (narrow ? [350, 656] : [722, 476]),
+    setup,
+    paint,
+    caption(time, { L }) {
+      if (time < 14.5) return L('임상 유전자 검사는 근거가 부족한 변이를 의미 불명 변이(VUS)로 남겨 둔다. 같은 SCN2A 유전자라도 기능 저하(LoF)와 과활성(GoF)은 치료 방향이 정반대이기 때문이다.', 'Clinical testing holds uncertain variants as VUS. Even within SCN2A, loss-of-function (LoF) and gain-of-function (GoF) require opposite therapeutic directions.')
+      if (time < 21.5) return L('불확실성 훈련이 없는 AI는 빈칸을 단정한 억측과 가짜 출처로 채운다. 모를 때 멈추는 스위치가 켜지면 답을 보류하고 ClinVar와 원문 조회로 넘어간다.', 'Without abstention training, AI fills gaps with confident guesses. With uncertainty refusal enabled, it pauses and routes to ClinVar and primary papers.')
+      return L('모르는 영역을 정직하게 비워 두고 원문 대조와 기능 실험으로 채워 가는 규율이 유전자 검사와 AI 검증을 하나로 잇는다.', 'Preserving unknown gaps honestly for database checks and functional assays connects clinical genetics with safe AI use.')
+    },
+    alt: ({ L }) =>
+      L(
+        '왼쪽의 임상 유전자 3판정(병원성, VUS, 양성)과 SCN2A LoF(자폐) 대 GoF(뇌전증) 정반대 방향, 오른쪽의 AI 불확실성 감지가 꺼진 환각 경로와 켜진 뒤 멈춤, ClinVar 대조, 기능 실험으로 분기하는 비교',
+        'Left: 3-way clinical verdict (pathogenic, VUS, benign) and opposite SCN2A LoF vs GoF mechanisms. Right: AI hallucination when uncertainty check is off versus abstaining and routing to ClinVar and functional assays when on.'
+      ),
+  })
+})()
+</script>
+</body>
+</html>
