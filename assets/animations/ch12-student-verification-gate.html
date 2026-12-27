@@ -10,7 +10,7 @@
 <script src="player.js"></script>
 <script>
 /*
- * 12장. 자동화 편향을 막고 인식적 주체성을 지키는 생명과학 학생의 4단계 검증 관문.
+ * 12장. 자동화 편향을 막고 원문 근거를 확인하는 생명과학 학생의 4단계 검증 관문.
  *
  * 1단계: AI 창이 닫혀 있는 동안 학생 노트에 내 가설 2줄을 노란 형광으로 먼저 적는다.
  * 2단계: 개인정보 제거를 확인한 읽기 전용 원본 파일 옆에서 AI 에이전트(robot)가
@@ -641,7 +641,7 @@
         pen.beginPath()
         pen.roundRect(x + 12, y + h - 34, w - 24, 24, 12)
         pen.fill()
-        text(pen, x + w / 2, y + h - 18, view.L('인식적 주체성 유지 ✓', 'Own judgment kept ✓'), done, { size: 11, weight: 600, align: 'center', color: GREEN })
+        text(pen, x + w / 2, y + h - 18, view.L('자기 말 설명 완료 ✓', 'Own judgment kept ✓'), done, { size: 11, weight: 600, align: 'center', color: GREEN })
       }
     } else {
       // 좁은 화면: 좌우 2단 구성
