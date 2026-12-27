@@ -17,7 +17,7 @@
 | 단백질 | 이중항체, 항체 약물 접합체(ADC), AI 설계 항체 | 두 표적을 동시에 잡거나 암세포에만 독성 약물을 배달합니다 | 표적 조합의 생물학 타당성, 링커 안정성, 독성 치료창, 피하주사(SC) 전환 | Akeso 이보네시맙, AstraZeneca Volrustomig(중단), GSK ADC(중단), Corellia-Ipsen ADC, J&J RYBREVANT FASPRO, 알테오젠 ALT-B4 |
 | 세포 | 저면역원성 줄기세포 치료, 체내(In-Vivo) CAR-T | 손상된 세포를 대신하거나 환자 몸속 면역세포에 암 공격 수용체를 장착합니다 | 면역 거부 반응 회피, 체외 제조 비용 절감, 사이토카인 폭풍 관리 | Sana SC451(1형 당뇨 IND), Legend Biotech LB2501(체내 CAR-T IND) |
 
-![센트럴 도그마 4단계별 신약 모달리티 지도와 주요 전달체 및 AI 적용 지점](../assets/figures/ch15_fig01_central_dogma_modality_map.png)
+![센트럴 도그마 4단계별 신약 모달리티 지도와 주요 전달체 및 AI 적용 지점](../assets/figures/ch15_fig01_central_dogma_modality_map_v2.png)
 
 **그림 24-1. 센트럴 도그마 4단계별 신약 모달리티 지도와 주요 전달체 및 AI 적용 지점.** DNA(염기교정 SERP-01, AAV 캡시드 머신러닝 최적화 Sanofi), RNA(siRNA Livsayis와 CIDEB, 개인맞춤형 mRNA 암 백신 Intismeran autogene, LNP와 GalNAc 전달), 단백질(저분자, PROTAC, 이중항체, ADC, 히알루로니다제 SC 전환), 세포(저면역원성 췌도 SC451, 체내 In-Vivo CAR-T LB2501)로 이어지는 분자생물학 단계별 치료 모달리티 대응 구조.
 
@@ -45,7 +45,7 @@ siRNA가 원치 않는 설계도를 지우는 지우개였다면 메신저 RNA(m
 
 RNA 치료제는 설계도를 일시 조절하는 방식이므로 원본 DNA 오타가 그대로 있으면 반복 투여해야 합니다. 유전 질환을 일으키는 세포핵 속 DNA 오타 자체를 한 번에 교정할 수는 없을까요? 초창기 크리스퍼(CRISPR) 유전자 가위는 DNA 이중가닥을 통째로 끊는 방식이었습니다. 세포가 절단 부위를 복구하는 과정에서 의도치 않은 염기 삽입이나 결실이 생길 위험이 따랐습니다. 이 위험을 낮추기 위해 등장한 정밀 기술이 염기교정(base editing)입니다. 염기교정은 DNA 이중가닥을 자르지 않고 목표 위치에 정박한 뒤 화학 효소로 염기 1글자만 정확히 바꿉니다. 연필 지우개로 오타 1글자만 지우고 다시 쓰는 작업과 같습니다. 세라파 바이오(Serapha Bio)는 염기교정 후보 `SERP-01`로 알파-1 항트립신 결핍증의 일회성 치료 가능성을 탐색하는 초기 임상 데이터를 발표했습니다 ([링크](https://www.stockwatch.live/us/news/boundless-bio-serapha-bio-presents-serp-01-gene-therapy-data-cash-runway-to-mid-2028-23551b12-9f0c-45b3-86ba-e9398921901f)). 하지만 전달체 없이는 아무리 정교한 교정 도구도 무용지물입니다. 유전자 치료 설계도를 표적 장기 세포핵까지 나르는 대표 택배 트럭이 지질나노입자(LNP)와 아데노부속바이러스(AAV) 캡시드(단백질 껍질)입니다. 사노피(Sanofi)는 2026년 11월 공개한 특허 `US20260378544A1`에서 머신러닝으로 바이러스 캡시드 아미노산 서열을 최적화해 전달 효율을 높이는 기술을 제시했습니다 ([링크](https://worldwide.espacenet.com/patent/search?q=pn%3DUS20260378544A1)). 유전자 교정의 성패는 편집 정밀도와 전달 캡시드의 정확도가 함께 결정하며 세포 구획 진입 깊이에 따라 각 전달 플랫폼의 물리 기전이 뚜렷하게 갈립니다 (**그림24-2**).
 
-![세포 구획별 치료제 진입 깊이와 4대 전달 플랫폼의 물리 기전 비교](../assets/figures/ch24_fig02_cellular_compartments_delivery_map.png)
+![세포 구획별 치료제 진입 깊이와 4대 전달 플랫폼의 물리 기전 비교](../assets/figures/ch24_fig02_cellular_compartments_delivery_map_v2.png)
 
 **그림 24-2. 세포 구획별 치료제 진입 깊이와 4대 전달 플랫폼의 물리 기전 비교.** (a) 지질막 통과 없이 세포 바깥 수용체에 결합하는 항체와 ADC, 세포막을 건너 세포질에서 작동하는 siRNA와 mRNA 암 백신, 핵막 안쪽 DNA 염기 1글자를 교정하는 염기교정(SERP-01)의 구획별 도달 깊이 지도. (b) 간세포 수용체 표적 GalNAc(Livsayis, CIDEB), mRNA를 보호해 세포막과 융합하는 LNP 지질 소포, 세포핵 전달을 맡는 AAV 캡시드(사노피 US20260378544A1), 혈관 주사로 체내 T세포를 전환하는 체내 CAR-T 전달체(LB2501 FDA IND 승인)의 구조 대비.
 

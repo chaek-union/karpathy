@@ -18,7 +18,7 @@
 
 컴퓨터 화면 위에서 약물 분자가 단백질 결합 포켓 안에 깔끔하게 들어가 보인다면 실제로도 단단히 결합할까요? 현실의 세포 내부는 빈 공간이 없으며 수많은 물 분자가 빽빽하게 부딪히며 움직입니다. 약물이 포켓에 붙으려면 홈 안에 고여 있던 물 분자를 밀어내고 그 대가로 전체 에너지가 낮아져야 합니다. 이 균형은 무척 예민합니다. 약물 분자 구석의 원자 하나만 다른 원자로 바꾸어도 결합 강도가 크게 뛰거나 반대로 뚝 떨어집니다. 그래서 계산화학자들은 원래 분자에서 원자 몇 개를 조금씩 바꾼 분자로 이어지는 가상의 열역학 경로를 따라가며 결합 에너지 변화를 정밀하게 계산합니다. 이 물리 기법이 자유에너지 perturbation(FEP, Free-Energy Perturbation)입니다. 그동안은 분자마다 FEP 경로를 전문가가 수작업으로 짜고 막대한 연산을 돌려야 해서 현장에서 널리 쓰기 어려웠습니다. 2026년 후반에는 이 정밀 물리 계산과 생성형 구조 모델의 결합이 투자와 특허 양쪽에서 가속되었습니다. MIT 분사 기업 볼츠(Boltz)는 분자 설계 모델을 확장하기 위해 1억 1,000만 달러의 시리즈 A 투자를 유치했습니다 ([링크](https://inc29.com/boltz-raises-110-million-for-ai-drug-discovery/)). 같은 흐름 속에서 엔비디아(NVIDIA)는 까다로운 자유에너지 perturbation 경로를 생성형 AI로 자동 생성하는 특허 `US20260369352A1`을 공개했습니다 ([링크](https://worldwide.espacenet.com/patent/search?q=pn%3DUS20260369352A1)). 3차원 모양의 일치에서 열역학 에너지의 정밀 계산으로 기준이 올라섰습니다 (**그림21-1**).
 
-![숨은 결합 포켓 개방과 구조 기반 설계 보강 요소 및 FEP 가상 열역학 경로 계산](../assets/figures/ch21_fig02_hidden_pocket_and_fep_path.png)
+![숨은 결합 포켓 개방과 구조 기반 설계 보강 요소 및 FEP 가상 열역학 경로 계산](../assets/figures/ch21_fig02_hidden_pocket_and_fep_path_v2.png)
 
 **그림 21-1. 숨은 결합 포켓 개방과 구조 기반 설계 보강 요소 및 FEP 가상 열역학 경로 계산.** (a) 정지된 3차원 모양에서는 닫혀 있던 표면이 열 진동과 주변 분자 접근으로 열려 결합 홈이 드러나는 숨은 포켓(WO2026243991A1)과 지식 증류(US20260406828A1), 독성 여과(WO2026243798A1), T세포 인식(US20260406827A1) 보강 요소. (b) 원래 분자 결합에서 원자 일부 가상 치환과 물 분자 방출을 거쳐 치환 분자 결합과 에너지 차이 산출로 순환하는 자유에너지 perturbation(FEP) 경로 및 자동 경로 생성(NVIDIA US20260369352A1).
 
@@ -40,6 +40,6 @@
 | 구조 비의존 탐색(Structure-Free) | 살아 있는 세포 내 화합물과 단백질 상호작용 실측 데이터 | 고정 구조가 없는 전사인자 등의 결합과 조절 신호 | 인간 단백질체 약 40%의 난공략 표적에 접근하고 대규모 실측 플랫폼이 필요합니다 | Talus Bio MARMOT 및 Ptarmigan-1 |
 | 가상세포 모델(Virtual Cell) | 수억 개 단일세포 유전자 발현과 perturbation(약물, CRISPR) 데이터 | 약물이나 유전자 개입 후 세포 전체의 전사체 상태 변화 | 세포 맥락의 반응과 복합 경로를 탐색하고 인체 임상 검증으로 이어져야 합니다 | Google DeepMind CellGemma, Illumina CellularAI, BioMap Virtual Monkey |
 
-![3차원 구조 기반 설계 대 구조 비의존 탐색과 가상세포에서 인체 임상으로 이어지는 다중척도 간극](../assets/figures/ch14_fig01_sbdd_vs_structure_free_virtual_cell.png)
+![3차원 구조 기반 설계 대 구조 비의존 탐색과 가상세포에서 인체 임상으로 이어지는 다중척도 간극](../assets/figures/ch14_fig01_sbdd_vs_structure_free_virtual_cell_v2.png)
 
 **그림 21-2. 3차원 구조 기반 설계 대 구조 비의존 탐색과 가상세포에서 인체 임상으로 이어지는 다중척도 간극.** (a) 고정 3차원 구조의 결합 포켓, 결합 친화도, 자유에너지 perturbation(FEP)을 계산하는 구조 기반 설계(Isomorphic Labs IsoDDE, NVIDIA)와 고정 구조가 없는 비정형 단백질 및 전사인자를 세포 내 실측 프로테오믹스로 공략하는 구조 비의존 접근(Talus Bio MARMOT)의 대비. (b) 전임상 세포주 perturbation 데이터에서 가상세포(CellGemma, Billion Cell Atlas)와 가상 동물 안전성 예측(Virtual Monkey)을 거쳐 실제 인체 임상 반응으로 이어지는 다중척도 번역 간극.

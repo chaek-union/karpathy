@@ -22,7 +22,7 @@
 
 </iframe>
 
-![주차별 고립된 일회성 대화 세션과 학기가 지날수록 확장되는 LLM-Wiki 지식 그래프 비교](../assets/figures/ch09_fig05_isolated_notes_vs_living_wiki_graph.png)
+![주차별 고립된 일회성 대화 세션과 학기가 지날수록 확장되는 LLM-Wiki 지식 그래프 비교](../assets/figures/ch09_fig05_isolated_notes_vs_living_wiki_graph_v2.png)
 
 **그림 13-1. 고립된 일회성 대화 세션과 축적형 LLM-Wiki 지식 그래프 비교.** (a) 1주차 TP53 질문부터 13주차 발표 정리까지 창을 닫을 때마다 맥락과 이전 근거 연결이 끊기는 고립된 일회성 세션. (b) 중앙 LLM-Wiki 허브를 중심으로 논문 원문 PDF, 후속 논문 PDF, TP53 및 EGFR 변이 같은 개념 노드, 실험 기록 및 수정 근거 MD 문서, 반증 메모가 학기가 지날수록 외곽으로 확장되며 엮이는 지식 그래프 비교.
 
@@ -50,6 +50,6 @@ LLM-Wiki가 아무리 정교하게 문서를 엮어 주어도 검증 없는 요�
 
 그렇다면 위키 연결 그래프와 5단계 검토 훈련을 갖추기만 하면 모든 편향에서 자유로워질까요? LLM-Wiki에도 고유한 약점이 하나 따릅니다. 사용자가 관심 있게 고른 자료와 질문 방향만 계속 깊어지는 자료 선별 편향입니다 ([링크](https://joonanlab.github.io/notes/llm-wiki-lab-mentoring)). 내가 모아 둔 논문과 내가 선호하는 해석만 반복해 수집하면 위키가 커질수록 반대 근거를 놓치는 울타리가 단단해지기 쉽습니다. 이 편향을 다루려면 주기적으로 원문 논문으로 돌아가 대조합니다. 동시에 AI에게 "지금 내 위키에서 빠진 반대 관점이나 다른 분석 방법론이 무엇인가"를 직접 물어 누락된 주제를 의도적으로 보충합니다. 위키 문서가 수백 편 이상으로 불어나면 단순 문자열 검색만으로는 관련 노트를 찾기 어려워집니다. 이때 `qmd` 같은 색인 검색 도구를 결합해 탐색 정확도를 높입니다. 이러한 5단계 검토 훈련과 팀 위키 3계층 격리, 편향 점검 루프가 맞물릴 때 축적된 문서가 연구실의 지속적인 근거 자산으로 작동합니다 (**그림13-2**). 문맥 작업대를 정돈하고 외부 도구를 연결하며 축적형 위키로 근거를 쌓아 두면 모델에 정확한 자료를 건넬 준비가 끝납니다. 그런데 검증된 자료를 모두 펼쳐 놓은 뒤에도 복잡한 다단계 계산과 추론을 모델이 스스로 어떻게 풀어내는지 살피는 과제가 남습니다.
 
-![5단계 human-on-the-loop 설계 검토 훈련과 팀 LLM-Wiki 3계층 격리 구조](../assets/figures/ch09_fig03_human_on_the_loop_and_wiki_governance_v2.png)
+![5단계 human-on-the-loop 설계 검토 훈련과 팀 LLM-Wiki 3계층 격리 구조](../assets/figures/ch09_fig03_human_on_the_loop_and_wiki_governance_v3.png)
 
 **그림 13-2. 5단계 human-on-the-loop 설계 검토 훈련과 팀 LLM-Wiki 3계층 격리 구조.** (a) 즉시 위임("딸깍")으로 생기는 기준점 고정(anchoring) 위험을 피하기 위해 학생 사전 초안, 문헌 조사, AI 설계안, 되묻기와 검토(learning by reviewing), 코드 구현과 결과 검토로 이어지는 5단계 훈련 레인([링크](https://joonanlab.github.io/notes/byeori-lab-research-wiki)). (b) 원문 근거 노트(색인 포함), 학생 질의 기록(색인 분리), 팀 검토 종합 페이지의 3계층 격리와 누락 주제를 점검하는 위키 편향 보완 루프([링크](https://joonanlab.github.io/notes/llm-wiki-lab-mentoring)).
