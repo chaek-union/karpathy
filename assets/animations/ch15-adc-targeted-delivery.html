@@ -14,7 +14,7 @@
  *
  * 상단(안정 링커): Y자 표적 항체 + 노란 링커 + 코랄 독성 페이로드로 이루어진 ADC가
  *   혈류를 따라 정상 세포(항원 없음)를 무사히 지나치고, 암세포 표면 항원에 정확히 결합한 뒤
- *   세포 내 리소좀으로 들어가 링커가 절단되어 암세포 내부에만 페이로드를 방출한다.
+ *   세포 내 리소좀으로 들어가 링커가 절단되어 표적 세포 내부에 페이로드를 방출한다.
  * 하단(불안정 링커): 혈중에서 링커가 너무 일찍 끊어지면 독성 페이로드가 정상 세포로 퍼져
  *   전신 독성이 발생하고 치료창이 좁아진다.
  */
@@ -312,11 +312,10 @@
       txt(pen, ax, ay + 34, view.L('혈중 조기 절단!', 'Early cleavage!'), 1, { size: 11, weight: 600, align: 'center', color: CORAL })
     }
 
-    // 우측 안전성 사례 안내
+    // 우측 안전성 안내
     if (!P.narrow) {
-      txt(pen, x + 590, y + 74, view.L('치료창 축소 위험', 'Narrowed window'), 0.4 + 0.6 * damaged, { size: 12, weight: 600, align: 'center', color: CORAL })
-      txt(pen, x + 590, y + 94, view.L('중증 독성 발생 시', 'Severe toxicity can'), 0.4 + 0.6 * damaged, { size: 11, align: 'center', color: INK })
-      txt(pen, x + 590, y + 111, view.L('임상 등록 중단 초래', 'halt Phase 3 trials'), 0.4 + 0.6 * damaged, { size: 11, align: 'center', color: INK })
+      txt(pen, x + 590, y + 78, view.L('치료창 축소 위험', 'Narrowed window'), 0.4 + 0.6 * damaged, { size: 12, weight: 600, align: 'center', color: CORAL })
+      txt(pen, x + 590, y + 99, view.L('정상 조직의 독성 위험', 'Normal-tissue toxicity risk'), 0.4 + 0.6 * damaged, { size: 11, align: 'center', color: INK })
     }
   }
 
@@ -353,8 +352,8 @@
     paint,
     caption(time, { L }) {
       if (time < 8.0) return L('항체 약물 접합체(ADC)는 표적 항원이 없는 정상 세포를 지나쳐 암세포 표면 항원에 정확히 결합한다.', 'An antibody-drug conjugate bypasses antigen-negative normal cells and locks onto target antigens on a tumor cell.')
-      if (time < 17.5) return L('암세포 안으로 들어간 ADC는 리소좀 효소 환경에서 링커가 절단되어 고독성 페이로드를 암세포 내부에만 방출한다.', 'Inside the tumor cell lysosome, the linker cleaves and releases the cytotoxic payload selectively inside the tumor.')
-      if (time < 24.0) return L('반대로 링커가 혈액 속에서 너무 일찍 끊어지면 독성 페이로드가 정상 세포로 퍼져 전신 독성을 일으킨다.', 'Conversely, if the linker cleaves prematurely in the bloodstream, free payload drifts into normal cells and causes toxicity.')
+      if (time < 17.5) return L('암세포 안으로 들어간 ADC는 리소좀 효소 환경에서 링커가 절단되어 고독성 페이로드를 표적 세포 내부에 방출한다.', 'Inside the tumor cell lysosome, the linker cleaves and releases the cytotoxic payload inside the target cell.')
+      if (time < 24.0) return L('반대로 링커가 혈액 속에서 너무 일찍 끊어지면 독성 페이로드가 정상 세포로 퍼져 정상 조직의 독성 위험이 커진다.', 'Conversely, if the linker cleaves prematurely in the bloodstream, free payload drifts into normal cells and raises normal-tissue toxicity risk.')
       return L('표적 선택성과 링커 안정성이 약효와 독성 사이의 안전한 폭인 치료창의 넓이를 결정한다.', 'Target selectivity and linker stability together set the width of an ADC therapeutic window.')
     },
     alt: ({ L }) =>

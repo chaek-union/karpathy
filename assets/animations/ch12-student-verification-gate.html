@@ -10,7 +10,7 @@
 <script src="player.js"></script>
 <script>
 /*
- * 12장. 자동화 편향을 막고 원문 근거를 확인하는 생명과학 학생의 4단계 검증 관문.
+ * 12장. 자동화 편향을 점검하고 원문 근거를 확인하는 생명과학 학생의 4단계 검증 관문.
  *
  * 1단계: AI 창이 닫혀 있는 동안 학생 노트에 내 가설 2줄을 노란 형광으로 먼저 적는다.
  * 2단계: 개인정보 제거를 확인한 읽기 전용 원본 파일 옆에서 AI 에이전트(robot)가
@@ -742,7 +742,7 @@
     setup,
     paint,
     caption(time, { L }) {
-      if (time < 6.4) return L('AI 창을 닫아 둔 상태에서 학생이 공책에 초기 가설 두 줄을 먼저 적는다. 모델의 답을 먼저 보고 판단이 기울어지는 자동화 편향을 막기 위해서다.', 'With the AI window closed, the student first writes two lines of initial hypotheses to prevent automation bias.')
+      if (time < 6.4) return L('AI 창을 닫아 둔 상태에서 학생이 공책에 초기 가설 두 줄을 먼저 적는다. 모델의 답을 먼저 보고 판단이 기울어지는 자동화 편향을 점검하기 위해서다.', 'With the AI window closed, the student first writes two lines of initial hypotheses to check for automation bias.')
       if (time < 14.4) return L('개인정보를 지운 읽기 전용 원본 자료 옆에서 AI 에이전트가 출력 카드 세 장을 만든다. 확인 사실과 통계 초안 옆에 가짜 출처 카드도 함께 섞여 나온다.', 'Beside the read-only source stripped of personal data, the AI agent drafts three cards: a factual summary, a stats draft, and a fake citation with PII.')
       if (time < 21.0) return L('출력 카드가 검증 관문을 통과한다. 원문 대조와 Python 검산을 거친 사실 카드와 통계 카드만 초록 관문을 지난다.', 'The draft cards enter the verification gates. Only the claim checked against the paper and the numbers recomputed in Python pass.')
       if (time < 24.6) return L('가짜 DOI와 개인정보가 섞인 카드는 멈춤 신호 관문에서 즉시 차단된다.', 'The card carrying a fabricated DOI and personal data is blocked at the stop-signal gate.')

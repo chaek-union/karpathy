@@ -179,13 +179,13 @@
     pen.strokeStyle = rgba(BLUE, 0.92)
     pen.lineWidth = 1.8
     pen.beginPath()
-    pen.arc(cx, cy, 24, -Math.PI * 0.72, Math.PI * 0.72)
-    pen.arc(cx - 8, cy, 16, Math.PI * 0.6, -Math.PI * 0.6, true)
+    pen.arc(cx, cy, 26, -Math.PI * 0.72, Math.PI * 0.72)
+    pen.arc(cx - 10, cy, 15, Math.PI * 0.62, -Math.PI * 0.62, true)
     pen.closePath()
     pen.fill()
     pen.stroke()
-    txt(pen, cx + 11, cy + 4, 'E3', 1, { size: 11, weight: 600, align: 'center', color: BLUE })
-    txt(pen, cx + 4, cy + 38, view.L('E3 리가아제', 'E3 ligase'), 1, { size: 11, align: 'center', color: BLUE })
+    txt(pen, cx + 15.5, cy + 4, 'E3', 1, { size: 11, weight: 600, align: 'center', color: BLUE })
+    txt(pen, cx + 4, cy + 40, view.L('E3 리가아제', 'E3 ligase'), 1, { size: 11, align: 'center', color: BLUE })
   }
 
   /** 프로테아좀 4단 원통 분쇄기 + 분해 조각 */
@@ -258,7 +258,7 @@
     pen.roundRect(x + 14, statY - 14, w - 28, 42, 8)
     pen.fill()
     txt(pen, x + w / 2, statY + 2, view.L('약물 1분자 → 최대 표적 1개만 일시 차단', '1 drug molecule blocks at most 1 target'), 1, { size: 11, weight: 600, align: 'center', color: INK })
-    txt(pen, x + w / 2, statY + 19, view.L('높은 혈중 농도를 계속 유지해야 함', 'Requires sustained high concentration'), 1, { size: 11, align: 'center', color: CORAL })
+    txt(pen, x + w / 2, statY + 19, view.L('가역적 결합에서 점유율 유지 필요', 'Reversible binding needs occupancy'), 1, { size: 11, align: 'center', color: CORAL })
   }
 
   function paintRight(pen, time, view) {
@@ -410,14 +410,14 @@
     setup,
     paint,
     caption(time, { L }) {
-      if (time < 10.4) return L('왼쪽 기존 저분자 억제제는 활성 홈 하나를 1대1로 막는다. 오른쪽 PROTAC은 표적 단백질과 E3 리가아제를 연결해 유비퀴틴 꼬리표를 달아 프로테아좀으로 보낸다.', 'Left: a small-molecule inhibitor blocks one pocket 1:1. Right: a PROTAC links target and E3 ligase, adding ubiquitin tags for proteasome destruction.')
+      if (time < 10.4) return L('왼쪽의 가역적 점유 기반 저분자 억제제는 활성 홈 하나를 1대1로 막는다. 오른쪽 PROTAC은 표적 단백질과 E3 리가아제를 연결해 유비퀴틴 꼬리표를 달아 프로테아좀으로 보낸다.', 'Left: a reversible occupancy-based inhibitor blocks one pocket 1:1. Right: a PROTAC links target and E3 ligase, adding ubiquitin tags for proteasome destruction.')
       if (time < 19.0) return L('첫 표적이 분해된 뒤에도 PROTAC 분자는 망가지지 않고 풀려나 두 번째 표적 단백질을 찾아 같은 분해를 되풀이한다.', 'After the first target is destroyed, the PROTAC molecule releases intact and repeats degradation on a second target.')
       return L('약물 한 분자가 여러 표적을 연쇄 제거하는 사건 기반 촉매 순환 덕분에 기존 억제제가 공략하기 어려운 표적까지 다룰 수 있다.', 'Because one drug molecule catalytically removes multiple targets, TPD opens targets beyond occupancy-driven inhibitors.')
     },
     alt: ({ L }) =>
       L(
-        '왼쪽의 1대1 점유 기반 저분자 억제제는 표적 하나만 일시 차단하는 반면, 오른쪽의 PROTAC 한 분자는 표적 단백질과 E3 리가아제를 연결해 유비퀴틴 표지와 프로테아좀 분해를 거쳐 세 개의 표적을 연쇄 제거하고 재사용되는 과정',
-        'Comparison of 1:1 occupancy inhibition blocking one active pocket versus a single PROTAC catalytically degrading three target proteins via E3 ligase, ubiquitination, and the proteasome.'
+        '왼쪽의 가역적 1대1 점유 기반 저분자 억제제는 표적 하나만 일시 차단하는 반면, 오른쪽의 PROTAC 한 분자는 표적 단백질과 E3 리가아제를 연결해 유비퀴틴 표지와 프로테아좀 분해를 거쳐 세 개의 표적을 연쇄 제거하고 재사용되는 과정',
+        'Comparison of reversible 1:1 occupancy inhibition blocking one active pocket versus a single PROTAC catalytically degrading three target proteins via E3 ligase, ubiquitination, and the proteasome.'
       ),
   })
 })()

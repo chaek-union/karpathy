@@ -2,7 +2,7 @@
 
 저자: [안준용 (Joon-Yong An), 고려대학교](https://joonanlab.github.io/team/joonan)
 
-*마지막 수정: 2026년 12월 27일*
+*마지막 수정: 2026년 12월 29일*
 
 ![생명과학을 읽는 새로운 언어 표지](assets/karpathy-book-cover-v2.png)
 

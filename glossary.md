@@ -93,9 +93,9 @@
 | 선도물질 최적화 (lead optimization) | 표적에 결합하는 초기 화합물의 효능, 선택성, 안전성과 체내 안정성을 다듬어 전임상 후보로 끌어올리는 과정입니다. | 19장, 20장 |
 | ADMET | 약물이 체내에서 거치는 흡수(Absorption), 분포(Distribution), 대사(Metabolism), 배설(Excretion)과 독성(Toxicity)의 다섯 가지 핵심 평가 기준입니다. | 20장, 26장 |
 | 약동학 (PK, Pharmacokinetics) | 투여한 약물이 시간에 따라 혈액과 표적 조직에서 어떤 농도로 변하는지 정량적으로 추적해 적정 용량을 정하는 분야입니다. | 20장 |
-| 임상시험계획 승인 (IND) | 전임상 자료를 바탕으로 규제 기관(FDA, 식약처 등)으로부터 사람에게 후보 약물을 처음 투여해도 좋다는 허락을 받는 관문입니다. | 19장, 24장, 25장 |
+| 임상시험용 신약 신청 (IND) | 미국에서는 임상시험용 신약 신청을 FDA가 접수한 뒤 조기 허용이나 보류가 없으면 30일 후 시험을 시작할 수 있습니다([미국 IND 절차](https://www.fda.gov/drugs/investigational-new-drug-application-ind/ind-application-procedures-overview)). | 19장, 24장, 25장 |
 | NDA와 BLA | 임상 3상과 제조 품질 자료를 제출해 최종 시판 허가를 요청하는 신청서로, 저분자 화합물은 NDA, 항체와 세포, 유전자 치료제는 BLA를 씁니다. | 19장, 24장, 25장 |
-| 바이오파운드리와 DMTA | AI 설계(Design), 분자 제작(Make), 자동화 wet lab 검증(Test), 실측 기반 재학습(Analyze)을 닫힌 순환으로 빠르게 돌리는 자동화 실험 인프라입니다. | 3장, 20장 |
+| 바이오파운드리와 DMTA | 설계(Design), 제작(Make), 시험(Test), 분석(Analyze)을 반복합니다. 분석한 결과는 다음 설계나 모델 재학습에 쓸 수 있습니다([Plowright et al. 2012](https://doi.org/10.1016/j.drudis.2011.09.012)). | 3장, 20장 |
 | 결합 포켓 (binding pocket) | 표적 단백질의 3차원 표면에서 약물 분자가 끼워져 상호작용하는 오목한 홈 부위입니다. | 21장 |
 | 결합 친화도 (binding affinity) | 약물 분자와 표적 단백질이 얼마나 강하고 안정적으로 결합하는지 나타내는 물리적 척도입니다. | 20장, 21장 |
 | 자유에너지 perturbation (FEP) | 분자 구조를 조금 바꾸었을 때 표적 단백질과의 결합 에너지가 얼마나 변하는지 열역학 경로로 계산하는 정밀 시뮬레이션 기법입니다. | 21장 |
@@ -104,16 +104,16 @@
 | PROTAC과 표적 단백질 분해 (TPD) | 표적 단백질과 세포 내 E3 유비퀴틴 리가아제를 연결해 프로테아좀으로 표적 단백질 자체를 촉매적으로 분해하는 치료 방식입니다. | 22장 |
 | 분자접착제 (molecular glue) | 별도 연결고리 없이 작은 분자가 표적 단백질과 E3 리가아제 사이의 결합 면을 만들어 분해를 유도하는 경구 친화적 분해제입니다. | 22장 |
 | 인크레틴과 수용체 작용제 (agonist) | 식사 후 분비되어 혈당과 식욕을 조절하는 호르몬 계열(GLP-1 등)과 그 세포 수용체에 결합해 생리 신호를 활성화하는 약물입니다. | 22장 |
-| 이중항체 (bispecific antibody) | 항체의 두 결합 부위가 서로 다른 두 표적 항원을 동시에 인식하도록 공학적으로 설계한 항체 의약품입니다. | 23장 |
-| 항체 약물 접합체 (ADC) | 암세포 표적 항체에 절단 링커와 고독성 세포독성 페이로드를 결합해 암세포 내부에서만 약물을 방출하도록 만든 유도미사일형 항암제입니다. | 23장 |
+| 이중항체 (bispecific antibody) | 서로 다른 두 표적을 인식하도록 설계한 항체입니다. 표적의 종류와 결합 부위의 수는 다를 수 있습니다([이보네시맙 구조 자료](https://akesobio.com/media/2220/moa-of-ivonescimab-ak112-smt112-a-first-in-class-tetravalent-fc-silent-bispecific-antibody-with-dual-blockade-of-pd-1-vegf-that-promotes-cooperative-biological-effects.pdf)). | 23장 |
+| 항체 약물 접합체 (ADC) | 항체와 약물을 링커로 연결해 표적 항원이 많은 세포에 약물을 우선 전달합니다. 세포 안에서 잘리지 않는 링커도 있습니다([카드실라 허가사항](https://www.accessdata.fda.gov/drugsatfda_docs/label/2026/125427s125lbl.pdf)). | 23장 |
 | 치료창 (therapeutic window) | 약물이 치료 효과를 내는 최소 유효 농도와 심각한 부작용이 나타나는 독성 상한 농도 사이의 안전한 폭입니다. | 20장, 23장 |
 | 피하주사 제형 전환 (SC) | 히알루로니다제 효소 등을 배합해 수 시간 걸리는 정맥주사 항체 의약품을 몇 분짜리 피하주사로 바꾸는 약물전달 기술입니다. | 23장 |
-| siRNA (작은 간섭 RNA) | 표적 mRNA와 상보적으로 결합해 이를 절단함으로써 질환 원인 단백질이 만들어지지 못하게 막는 RNA 치료제입니다. | 24장 |
+| siRNA (작은 간섭 RNA) | 표적 mRNA의 분해를 유도해 해당 단백질의 생성을 줄일 수 있습니다([립사이스 FDA 허가사항 2절](https://www.accessdata.fda.gov/drugsatfda_docs/label/2026/221251Orig1s000lbl.pdf#page=3)). | 24장 |
 | 신생항원 (neoantigen) | 정상 세포에는 없고 암세포의 유전자 변이로만 새로 생겨나 면역 T세포의 표적이 되는 고유 펩타이드 조각입니다. | 24장 |
 | 염기교정 (base editing) | DNA 이중가닥을 완전히 끊지 않고 단일 염기를 다른 염기로 정밀하게 바꾸는 차세대 유전자 교정 기술입니다. | 24장 |
 | 체내 CAR-T (in-vivo CAR-T) | 환자 T세포를 체외에서 수 주간 배양하는 대신 전용 전달체를 혈관에 주사해 체내 T세포가 현장에서 암 공격 수용체를 발현하도록 유도하는 치료 전략입니다. | 24장 |
-| 1차 평가지표와 무익성 분석 | 임상시험의 성패를 판정하는 사전 등록 핵심 척도(1차 평가지표)와, 중간 결과상 목표 달성 가능성이 극히 낮아 시험을 조기 종료하는 통계 판정(무익성 분석)입니다. | 25장 |
-| CMC와 cGMP | 의약품을 일관된 순도와 역가로 안전하게 대량 생산하는 제조 공정 및 품질관리 기준이며 임상 효능과 별개로 허가의 필수 관문입니다. | 25장 |
-| 기술이전과 마일스톤 | 바이오텍이 개발한 후보 권리를 제약사에 이전하면서 선급금, 임상 및 허가 단계별 성과금(마일스톤), 매출 연동 로열티로 위험과 보상을 나누는 계약 구조입니다. | 25장 |
-| 연합학습 (federated learning) | 여러 기관이 기밀 원본 데이터를 외부로 옮기지 않고 각자 내부에서 모델을 학습한 뒤 가중치 변화만 중앙에 모아 공통 AI 모델을 고도화하는 방식입니다. | 26장 |
-| 액체생검과 약물감시 | 혈액 속 암 유래 DNA 조각을 분석해 조직 절개 없이 암 신호를 찾는 검사(액체생검)와, 실사용 데이터에서 의약품 이상반응을 추적하는 안전 감시 활동(약물감시)입니다. | 27장 |
+| 1차 평가지표와 무익성 분석 | 1차 평가지표는 시험의 주된 질문에 답하기 위해 미리 정한 척도입니다. 무익성 분석은 시험을 계속할 때 목표를 달성할 가능성이 얼마나 되는지 살핍니다([FDA 복수 평가지표 안내](https://www.fda.gov/drugs/guidances-drugs/guidance-recap-podcast-multiple-endpoints-clinical-trials), [볼루스토미그 중단](https://www.astrazeneca.com/media-centre/press-releases/2026/update-volrustomig-development-programme.html)). | 25장 |
+| CMC와 cGMP | CMC는 의약품의 화학, 제조 및 관리에 관한 자료를 뜻합니다. cGMP는 의약품을 일관된 품질로 만들기 위해 지켜야 할 현행 제조 및 품질관리 기준입니다([FDA 제조 자료 안내](https://www.fda.gov/drugs/types-applications/investigational-new-drug-application-ind), [FDA cGMP 해설](https://www.fda.gov/drugs/pharmaceutical-quality-resources/facts-about-current-good-manufacturing-practice-cgmp)). | 25장 |
+| 기술이전과 마일스톤 | 기술을 사용할 권리의 대가와 지급 시점은 계약마다 다릅니다. 개발이나 허가 등 정해진 조건을 충족할 때 지급하는 금액을 마일스톤 지급액이라고 합니다([입센 계약 발표](https://www.ipsen.com/press-release/ipsen-strengthens-oncology-pipeline-through-exclusive-licensing-agreement-with-corellia-to-advance-differentiated-antibody-drug-conjugate-3424868), [홍콩거래소 공시 5쪽](https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0513/2026051301103_c.pdf#page=5)). | 25장 |
+| 연합학습 (federated learning) | 여러 기관의 원자료를 한곳에 모으지 않고 각 자료로 학습한 결과를 합쳐 공통 모델을 갱신하는 방법입니다([NVIDIA FLARE 사용](https://blogs.nvidia.com/blog/lilly-ai-factory-live/), [담당자 인터뷰](https://www.corrdyn.com/podcasts/data-in-biotech/ep-52-aliza-apple-eli-lilly-tunelab/)). | 26장 |
+| 액체생검과 약물감시 | 액체생검은 혈액 같은 체액에서 질환의 단서를 찾는 검사입니다. 약물감시에서는 의심되는 이상사례를 수집하고 약물과 관련이 있는지 평가합니다([FDA Galleri 설명](https://www.fda.gov/medical-devices/recently-approved-devices/galleri-p260005), [Sehgal et al. 2026](https://doi.org/10.1001/jamanetworkopen.2026.38929)). | 27장 |
