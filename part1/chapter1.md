@@ -64,7 +64,7 @@
 
 **그림 1-4. 생명과학 실험 데이터를 처리하는 소프트웨어 1.0, 2.0, 3.0의 작동 흐름.** 세포 배양 영상, 유전자 발현 표(RNA-seq), DNA 염기서열과 논문이 입력될 때 규칙 기반 코드(소프트웨어 1.0), 신경망 패턴 학습(소프트웨어 2.0), 자연어 기반 코드 실행과 문헌 조회(소프트웨어 3.0, 세포 데이터를 스스로 분석하는 CellVoyager와 논문의 분석 방법을 대화로 쓰게 해 주는 Paper2Agent 같은 과학 에이전트 사례 포함)가 한 작업대 안에서 단계별로 이어지는 구성.
 
-<iframe src="../assets/animations/ch01-software-three-eras.html" title="생명과학 데이터 처리에서의 소프트웨어 1.0, 2.0, 3.0 작동 비교" loading="lazy" style="display:block;width:100%;height:580px;margin:1.5em 0 1em;border:0">
+<iframe src="../assets/animations/ch01-software-three-eras.html?v=2" title="생명과학 데이터 처리에서의 소프트웨어 1.0, 2.0, 3.0 작동 비교" loading="lazy" style="display:block;width:100%;height:556px;margin:1.5em 0 1em;border:0">
 
 ![생명과학 데이터 처리에서의 소프트웨어 1.0, 2.0, 3.0 작동 비교](../assets/animations/ch01-software-three-eras.png)
 

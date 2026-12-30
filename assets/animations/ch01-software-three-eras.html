@@ -6,766 +6,883 @@
 <title>생명과학 데이터를 다루는 소프트웨어 1.0, 2.0, 3.0</title>
 </head>
 <body>
-<noscript><img src="ch01-software-three-eras.png" alt="생명과학 유전자 발현 표와 현미경 세포 사진이 소프트웨어 1.0 규칙 코드, 2.0 신경망 층, 3.0 AI 에이전트 협업 흐름을 차례로 통과하는 그림" style="width:100%"></noscript>
+<noscript><img src="ch01-software-three-eras.png" alt="유전자 발현 표를 나누는 규칙 코드와 세포 사진을 분류하는 신경망을 AI 에이전트가 차례로 불러 분석 보고서를 완성하는 그림" style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="ch01-eras-parts.js"></script>
 <script>
 /*
  * 1장. 소프트웨어 1.0, 2.0, 3.0의 차이.
  *
- * 1.0에서는 유전자 발현 CSV 표의 각 행이 파이썬 코드의 if 조건 줄(노란 형광)을 통과하며
- * 결정론적으로 위/아래로 분류된다. 2.0에서는 현미경 세포 이미지가 신경망 층(입력-은닉-출력)을
- * 지나며 생존, 분열, 사멸 상태로 분류된다(로봇 없음). 3.0에서는 가운데 AI 에이전트가 자연어
- * 요청을 받아 왼쪽 코드 편집기와 오른쪽 신경망을 차례로 호출해 분석 보고서 문서를 완성한다.
+ * 한 번에 한 단계만 무대 전체를 쓴다.
+ * 1.0 연구자가 코드에 적은 기준 2.0이 그래프의 기준선이 되고, 발현 표의 행이 그 선 위아래로 나뉜다.
+ * 2.0 신경망이 세포 사진으로 가중치를 익힌 뒤 새 세포 사진을 생존, 분열, 사멸 폴더로 나눈다.
+ * 3.0 AI 에이전트가 말로 받은 요청에 따라 1.0 코드와 2.0 신경망을 차례로 불러 보고서를 채운다.
+ * 사람, 로봇, 현미경, 세포는 ch01-eras-parts.js의 벡터 그림이다.
  */
 (() => {
   const { clamp, mix, phase } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const DEEP = [214, 150, 20]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const SAGE = [58, 142, 128]
-  const PLUM = [150, 112, 168]
+  const END = 33
+  const CUT1 = 9.6 // 1.0에서 2.0으로
+  const CUT2 = 19.4 // 2.0에서 3.0으로
+
+  const WHITE = [255, 255, 255]
+  const INK = [34, 48, 78]
+  const SOFT = [92, 106, 136]
+  const NAVY = [34, 51, 92]
+  const NAVY2 = [60, 84, 136]
+  const BLUE = [84, 124, 190]
+  const PALE = [201, 217, 238]
+  const SKY = [140, 203, 221]
+  const TEAL = [38, 146, 126]
+  const MINT = [205, 235, 227]
+  const AMBER = [233, 162, 59]
+  const CREAM = [251, 231, 191]
+  const CORAL = [208, 94, 70]
+  const VIOLET = [128, 94, 172]
   const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
-  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const ERA = [NAVY2, TEAL, [196, 124, 24]]
+
+  const rgb = (c, a = 1) => `rgba(${c.map(Math.round).join(',')},${a})`
+  const tint = (c, d, k) => c.map((v, i) => v + (d[i] - v) * k)
   const lit = (time, from, to) => phase(time, from, from + 0.28) * (1 - phase(time, to, to + 0.45))
 
-  const END = 30
-
-  // 1.0 유전자 발현 모의 데이터 (기준값 > 2.0 -> 3종 평균 2.9, 이하 3종 평균 1.1)
+  // 모의 발현값: 기준 초과 3개의 평균 2.9, 기준 이하 3개의 평균 1.1
   const GENES = [
-    { name: 'TP53', val: 3.4, high: true, at: 1.6 },
-    { name: 'GAPDH', val: 1.1, high: false, at: 2.7 },
-    { name: 'MYC', val: 2.8, high: true, at: 3.8 },
-    { name: 'ACTB', val: 0.9, high: false, at: 4.9 },
-    { name: 'CDK2', val: 2.5, high: true, at: 6.0 },
-    { name: 'B2M', val: 1.4, high: false, at: 7.1 },
-  ]
+    { name: 'TP53', val: 3.4, col: 0 },
+    { name: 'GAPDH', val: 1.1, col: 4 },
+    { name: 'MYC', val: 2.8, col: 1 },
+    { name: 'ACTB', val: 0.9, col: 5 },
+    { name: 'CDK2', val: 2.5, col: 2 },
+    { name: 'B2M', val: 1.4, col: 3 },
+  ].map((g, i) => ({ ...g, high: g.val > 2, at: 2.3 + 1.05 * i }))
 
-  // 2.0 현미경 세포 샘플 (0: 생존 2, 1: 분열 2, 2: 사멸 1)
+  // 현미경 시야의 세포(위치는 시야 반지름에 대한 비율). 생존 2, 분열 2, 사멸 1
+  const ART = ['cell-live', 'cell-dividing', 'cell-dying']
+  const STATE = [TEAL, VIOLET, CORAL]
   const CELLS = [
-    { kind: 0, at: 9.6 },
-    { kind: 1, at: 11.1 },
-    { kind: 2, at: 12.6 },
-    { kind: 0, at: 14.1 },
-    { kind: 1, at: 15.6 },
-  ]
-  const STATE_COLOR = [SAGE, PLUM, CORAL]
+    { kind: 0, x: -0.42, y: -0.38, s: 0.68, turn: 0.2 },
+    { kind: 1, x: 0.4, y: -0.5, s: 0.6, turn: -0.35 },
+    { kind: 2, x: 0.02, y: 0.1, s: 0.44, turn: 0 },
+    { kind: 0, x: 0.54, y: 0.3, s: 0.62, turn: 1.1 },
+    { kind: 1, x: -0.4, y: 0.52, s: 0.58, turn: 0.3 },
+  ].map((c, i) => ({ ...c, at: 12.6 + 1.2 * i }))
+  const TRIP = 1.5
 
   let P
 
-  function setup(view) {
-    const { narrow } = view
-    const W = narrow ? 350 : 722
-    const H = narrow ? 656 : 476
+  /* ---- 벡터 그림: 필요한 크기로 한 번만 그려 두고 쓴다 ---- */
 
-    const p1 = narrow ? { x: 10, y: 10, w: 330, h: 186 } : { x: 14, y: 12, w: 340, h: 208 }
-    const p2 = narrow ? { x: 10, y: 204, w: 330, h: 184 } : { x: 368, y: 12, w: 340, h: 208 }
-    const p3 = narrow ? { x: 10, y: 396, w: 330, h: 250 } : { x: 14, y: 230, w: 694, h: 234 }
-
-    // 1.0 내부 배치
-    const csv = narrow
-      ? { x: p1.x + 8, y: p1.y + 34, w: 94, h: 142 }
-      : { x: p1.x + 12, y: p1.y + 36, w: 98, h: 160 }
-    const code = narrow
-      ? { x: p1.x + 110, y: p1.y + 34, w: 122, h: 142 }
-      : { x: p1.x + 122, y: p1.y + 36, w: 124, h: 160 }
-    const out1 = narrow
-      ? { x: p1.x + 240, y: p1.y + 34, w: 82, h: 142 }
-      : { x: p1.x + 256, y: p1.y + 36, w: 72, h: 160 }
-
-    // 2.0 내부 배치
-    const slide = narrow
-      ? { x: p2.x + 8, y: p2.y + 34, w: 74, h: 140 }
-      : { x: p2.x + 12, y: p2.y + 36, w: 80, h: 160 }
-    const net = narrow
-      ? { x: p2.x + 90, y: p2.y + 34, w: 148, h: 140 }
-      : { x: p2.x + 104, y: p2.y + 36, w: 142, h: 160 }
-    const out2 = narrow
-      ? { x: p2.x + 246, y: p2.y + 34, w: 76, h: 140 }
-      : { x: p2.x + 256, y: p2.y + 36, w: 72, h: 160 }
-
-    // 신경망 노드 좌표 (입력 3, 은닉 4, 은닉 4, 출력 3)
-    const layers = [3, 4, 4, 3].map((count, li) => {
-      const lx = net.x + 18 + ((net.w - 36) * li) / 3
-      const nodes = []
-      for (let i = 0; i < count; i++) {
-        const ly = net.y + 28 + ((net.h - 48) * (i + 0.5)) / count
-        nodes.push([lx, ly])
-      }
-      return nodes
-    })
-
-    // 3.0 내부 배치 (로봇 라벨과 보고서 사이에 여유 확보)
-    const ed3 = narrow
-      ? { x: p3.x + 8, y: p3.y + 64, w: 102, h: 86 }
-      : { x: p3.x + 14, y: p3.y + 46, w: 184, h: 174 }
-    const nn3 = narrow
-      ? { x: p3.x + 220, y: p3.y + 64, w: 102, h: 86 }
-      : { x: p3.x + 496, y: p3.y + 46, w: 184, h: 174 }
-    const agent = narrow ? [p3.x + 165, p3.y + 98] : [p3.x + 347, p3.y + 78]
-    const bubblePos = narrow ? [p3.x + 165, p3.y + 42] : [p3.x + 347, p3.y + 26]
-    const report = narrow
-      ? { x: p3.x + 16, y: p3.y + 164, w: 298, h: 78 }
-      : { x: p3.x + 216, y: p3.y + 138, w: 262, h: 82 }
-
-    // 3.0 오른쪽 미니 신경망 노드
-    const miniLayers = [3, 4, 3].map((count, li) => {
-      const lx = nn3.x + (narrow ? 18 : 28) + ((nn3.w - (narrow ? 36 : 56)) * li) / 2
-      const top = nn3.y + (narrow ? 28 : 42)
-      const span = nn3.h - (narrow ? 40 : 78)
-      return Array.from({ length: count }, (_, i) => [lx, top + (span * (i + 0.5)) / count])
-    })
-
-    P = { W, H, narrow, font: view.font, p1, p2, p3, csv, code, out1, slide, net, out2, layers, ed3, nn3, agent, bubblePos, report, miniLayers }
+  const paths = {}
+  let cache = {}
+  function sprite(name, w, dense) {
+    const [aw, ah, list] = ERA_ART[name]
+    const px = Math.max(8, Math.ceil((w * dense) / 4) * 4)
+    const key = `${name}|${px}`
+    if (cache[key]) return cache[key]
+    paths[name] ??= list.map(([fill, line, d]) => [fill, line, new Path2D(d)])
+    const c = document.createElement('canvas')
+    c.width = px
+    c.height = Math.ceil((px * ah) / aw)
+    const p = c.getContext('2d')
+    p.scale(px / aw, px / aw)
+    p.lineWidth = 7
+    p.lineJoin = 'round'
+    for (const [fill, line, path] of paths[name]) {
+      if (fill) { p.fillStyle = fill; p.fill(path) }
+      if (line) { p.strokeStyle = line; p.stroke(path) }
+    }
+    return (cache[key] = c)
+  }
+  const ratio = (name) => ERA_ART[name][1] / ERA_ART[name][0]
+  /** 가운데 (x, y)에 너비 w로 그린다. */
+  function art(pen, name, x, y, w, { turn = 0, flat = 1, alpha = 1 } = {}) {
+    if (alpha <= 0.004 || w <= 0.5) return
+    const h = w * ratio(name)
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(x, y)
+    pen.scale(1, flat)
+    pen.rotate(turn)
+    pen.drawImage(sprite(name, w, P.dense), -w / 2, -h / 2, w, h)
+    pen.restore()
   }
 
   /* ---- 기본 도형 ---- */
 
-  function text(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
-    if (alpha <= 0) return
-    const sz = Math.max(11, size)
-    pen.font = `${weight} ${sz}px ${font}`
+  function text(pen, x, y, str, { size = 12, weight = 400, align = 'left', color = INK, font = P.font, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${font}`
     pen.textAlign = align
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
+    pen.textBaseline = 'middle'
+    pen.fillStyle = rgb(color, alpha)
+    pen.fillText(str, x, y + 0.5)
   }
-
-  function panel(pen, r, title, badge, active) {
-    pen.save()
-    pen.fillStyle = 'rgba(255,255,255,0.52)'
-    pen.beginPath()
-    pen.roundRect(r.x, r.y, r.w, r.h, 12)
-    pen.fill()
-    pen.strokeStyle = active > 0.05 ? rgba(TEAL, 0.35 + 0.45 * active) : rgba(INK, 0.14)
-    pen.lineWidth = active > 0.05 ? 1.5 : 1
-    pen.stroke()
-    pen.restore()
-
-    pen.fillStyle = rgba(TEAL, 0.92)
-    pen.beginPath()
-    pen.roundRect(r.x + 10, r.y + 8, 34, 19, 9.5)
-    pen.fill()
-    text(pen, r.x + 27, r.y + 21.5, badge, 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
-    text(pen, r.x + 51, r.y + 22, title, 1, { size: 12.5, weight: 600 })
-  }
-
-  function paper(pen, x, y, w, h, r = 4, blur = 8) {
-    pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.18)'
-    pen.shadowBlur = blur
-    pen.shadowOffsetY = 2
-    pen.fillStyle = '#fff'
+  function round(pen, x, y, w, h, r, fill) {
+    pen.fillStyle = fill
     pen.beginPath()
     pen.roundRect(x, y, w, h, r)
     pen.fill()
-    pen.restore()
-    pen.strokeStyle = 'rgba(38,56,58,0.18)'
-    pen.lineWidth = 0.8
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, r)
-    pen.stroke()
   }
-
-  function dotAt(pen, x, y, r, color, alpha = 1) {
-    pen.fillStyle = rgba(color, alpha)
+  function sheet(pen, x, y, w, h, r = 8, fill = '#fff', lift = 1) {
+    pen.save()
+    pen.shadowColor = `rgba(34,51,92,${0.2 * lift})`
+    pen.shadowBlur = 14 * P.dense
+    pen.shadowOffsetY = 4 * P.dense
+    round(pen, x, y, w, h, r, fill)
+    pen.restore()
+  }
+  function disc(pen, x, y, r, fill) {
+    pen.fillStyle = fill
     pen.beginPath()
-    pen.arc(x, y, r, 0, Math.PI * 2)
+    pen.arc(x, y, r, 0, 2 * Math.PI)
+    pen.fill()
+  }
+  function halo(pen, x, y, r, hue, a) {
+    if (a <= 0.004) return
+    const g = pen.createRadialGradient(x, y, 0, x, y, r)
+    g.addColorStop(0, rgb(tint(hue, WHITE, 0.4), 0.85 * a))
+    g.addColorStop(0.5, rgb(hue, 0.35 * a))
+    g.addColorStop(1, rgb(hue, 0))
+    disc(pen, x, y, r, g)
+  }
+  function pill(pen, x, y, str, hue, { size = 11.5, font = P.font, pad = 10, h = 20, align = 'center', alpha = 1, fg = WHITE } = {}) {
+    if (alpha <= 0.004) return 0
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.font = `600 ${size}px ${font}`
+    const w = pen.measureText(str).width + 2 * pad
+    const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x
+    round(pen, left, y - h / 2, w, h, h / 2, rgb(hue))
+    text(pen, left + w / 2, y, str, { size, weight: 600, font, align: 'center', color: fg })
+    pen.restore()
+    return w
+  }
+  function shade(pen, x, y, rx, ry, a = 0.14) {
+    pen.fillStyle = rgb(NAVY, a)
+    pen.beginPath()
+    pen.ellipse(x, y, rx, ry, 0, 0, 2 * Math.PI)
     pen.fill()
   }
 
-  function way(a, b, bend, t) {
-    const c = [(a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend]
+  /** 두 점을 잇는 부드러운 곡선 위의 점. bow만큼 위로(음수) 휜다. */
+  function arc(a, b, bow, t) {
+    const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + bow]
     return [0, 1].map((i) => (1 - t) ** 2 * a[i] + 2 * t * (1 - t) * c[i] + t * t * b[i])
   }
-
-  function spark(pen, a, b, bend, t, color = DEEP) {
+  /** 곡선을 따라 빛이 지나간다. */
+  function comet(pen, a, b, bow, t, hue = AMBER) {
     if (t <= 0 || t >= 1) return
-    const e = phase(t, 0, 1)
-    for (let i = 0; i < 6; i++) {
-      const at = e - 0.045 * i
-      if (at < 0) break
-      const [x, y] = way(a, b, bend, at)
-      dotAt(pen, x, y, 4 - 0.5 * i, color, 0.92 - 0.14 * i)
+    for (let i = 9; i >= 0; i--) {
+      const u = t - 0.026 * i
+      if (u < 0) continue
+      const [x, y] = arc(a, b, bow, u)
+      disc(pen, x, y, 4.6 - 0.36 * i, rgb(hue, 0.95 - 0.09 * i))
     }
   }
-
-  /* ---- 현미경 세포 그림 ---- */
-
-  function drawCell(pen, cx, cy, r, kind, alpha = 1, glow = 0) {
-    if (alpha <= 0) return
-    pen.save()
-    pen.globalAlpha *= alpha
-    if (glow > 0) {
-      pen.fillStyle = rgba(MARK, 0.72 * glow)
-      pen.beginPath()
-      pen.roundRect(cx - r - 3, cy - r - 3, 2 * r + 6, 2 * r + 6, 5)
-      pen.fill()
-    }
-    pen.fillStyle = '#f3f7f7'
-    pen.strokeStyle = rgba(STATE_COLOR[kind], 0.55)
-    pen.lineWidth = 1.1
+  function thread(pen, a, b, bow, hue, alpha, wide = 2) {
+    if (alpha <= 0.004) return
+    pen.strokeStyle = rgb(hue, alpha)
+    pen.lineWidth = wide
+    pen.lineCap = 'round'
     pen.beginPath()
-    pen.roundRect(cx - r, cy - r, 2 * r, 2 * r, 4)
-    pen.fill()
+    pen.moveTo(...a)
+    pen.quadraticCurveTo((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + bow, ...b)
     pen.stroke()
-
-    if (kind === 0) {
-      pen.fillStyle = rgba(SAGE, 0.24)
-      pen.strokeStyle = rgba(SAGE, 0.95)
-      pen.lineWidth = 1.2
-      pen.beginPath()
-      pen.ellipse(cx, cy, r * 0.68, r * 0.56, -0.2, 0, Math.PI * 2)
-      pen.fill()
-      pen.stroke()
-      dotAt(pen, cx - 1, cy, r * 0.26, SAGE, 0.9)
-    } else if (kind === 1) {
-      pen.fillStyle = rgba(PLUM, 0.22)
-      pen.strokeStyle = rgba(PLUM, 0.95)
-      pen.lineWidth = 1.2
-      pen.beginPath()
-      pen.ellipse(cx - r * 0.28, cy, r * 0.42, r * 0.44, 0, 0, Math.PI * 2)
-      pen.ellipse(cx + r * 0.28, cy, r * 0.42, r * 0.44, 0, 0, Math.PI * 2)
-      pen.fill()
-      pen.stroke()
-      dotAt(pen, cx - r * 0.3, cy, r * 0.16, PLUM, 0.95)
-      dotAt(pen, cx + r * 0.3, cy, r * 0.16, PLUM, 0.95)
-    } else {
-      pen.fillStyle = rgba(CORAL, 0.32)
-      pen.strokeStyle = rgba(CORAL, 0.95)
-      pen.lineWidth = 1.1
-      const pts = [[-0.28, -0.18, 0.26], [0.24, -0.2, 0.22], [0.04, 0.25, 0.28], [-0.32, 0.24, 0.16]]
-      for (const [dx, dy, sr] of pts) {
-        pen.beginPath()
-        pen.arc(cx + dx * r, cy + dy * r, sr * r, 0, Math.PI * 2)
-        pen.fill()
-        pen.stroke()
-      }
-    }
-    pen.restore()
   }
 
-  /* ---- AI 에이전트 로봇 (karpathy-wiki.html 동일 모양) ---- */
+  /* ---- 신경망 ---- */
 
-  function robot(pen, x, y, sc, time, busy, view, alpha = 1) {
-    if (alpha <= 0) return
+  const BALL = [NAVY2, SKY, AMBER, [120, 196, 178], NAVY]
+  function ball(pen, x, y, r, hue, glow = 0) {
+    halo(pen, x, y, r * 2.5, AMBER, glow)
+    disc(pen, x, y, r, rgb(hue))
     pen.save()
-    pen.globalAlpha *= alpha
-    pen.translate(x, y + 1.4 * Math.sin(1.7 * time))
-    pen.scale(sc, sc)
-    if (busy > 0) {
-      pen.fillStyle = rgba(MARK, 0.42 * busy)
-      pen.beginPath()
-      pen.arc(0, 0, 39 + 2 * Math.sin(5 * time), 0, Math.PI * 2)
-      pen.fill()
-    }
-    pen.strokeStyle = rgba(TEAL, 1)
-    pen.lineWidth = 2
     pen.beginPath()
-    pen.moveTo(0, -20)
-    pen.lineTo(0, -27)
-    pen.stroke()
-    dotAt(pen, 0, -29, 3, TEAL)
-    pen.fillStyle = rgba(TEAL, 1)
-    pen.beginPath()
-    pen.roundRect(-25, -20, 50, 38, 10)
-    pen.fill()
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(-19, -13, 38, 22, 7)
-    pen.fill()
-    const blink = Math.sin(time * 1.9) > 0.985 ? 0.15 : 1
-    pen.fillStyle = rgba(INK, 1)
-    for (const ex of [-8, 8]) {
-      pen.beginPath()
-      pen.ellipse(ex, -2, 2.7, 3.6 * blink, 0, 0, Math.PI * 2)
-      pen.fill()
-    }
+    pen.arc(x, y, r, 0, 2 * Math.PI)
+    pen.clip()
+    disc(pen, x - r * 0.42, y - r * 0.5, r * 0.95, rgb(tint(hue, WHITE, 0.42)))
     pen.restore()
-    text(pen, x, y + 29 * sc + 12, view.L('AI 에이전트', 'AI agent'), 0.95 * alpha, { size: 11.5, weight: 600, align: 'center' })
+    pen.strokeStyle = rgb(tint(hue, INK, 0.35), 0.8)
+    pen.lineWidth = Math.max(0.6, r * 0.075)
+    pen.beginPath()
+    pen.arc(x, y, r, 0, 2 * Math.PI)
+    pen.stroke()
   }
-
-  /* ---- 1.0 소프트웨어 패널 ---- */
-
-  function drawEra1(pen, time, view) {
-    const { p1, csv, code, out1, narrow } = P
-    const active = lit(time, 0.8, 8.8)
-    panel(pen, p1, view.L('소프트웨어 1.0 (규칙 코드)', 'Software 1.0 (Rule code)'), '1.0', active)
-
-    // CSV 표 문서
-    paper(pen, csv.x, csv.y, csv.w, csv.h, 4)
-    text(pen, csv.x + 7, csv.y + 15, 'expr.csv', 0.95, { size: 11, weight: 600, font: MONO, color: TEAL })
-    pen.fillStyle = rgba(INK, 0.08)
-    pen.fillRect(csv.x + 4, csv.y + 20, csv.w - 8, 15)
-    text(pen, csv.x + 8, csv.y + 31, view.L('유전자', 'Gene'), 0.85, { size: 11, weight: 600 })
-    text(pen, csv.x + csv.w - 7, csv.y + 31, view.L('값', 'Val'), 0.85, { size: 11, weight: 600, align: 'right' })
-
-    const rowH = narrow ? 16.5 : 19.5
-    const rowY0 = csv.y + 39
-    GENES.forEach((g, i) => {
-      const y = rowY0 + i * rowH
-      const reading = lit(time, g.at - 0.15, g.at + 0.35)
-      if (reading > 0) {
-        pen.fillStyle = rgba(MARK, 0.72 * reading)
-        pen.fillRect(csv.x + 4, y - 1, csv.w - 8, rowH - 1)
-      }
-      pen.strokeStyle = rgba(INK, 0.09)
-      pen.lineWidth = 0.6
-      pen.beginPath()
-      pen.moveTo(csv.x + 5, y + rowH - 2)
-      pen.lineTo(csv.x + csv.w - 5, y + rowH - 2)
-      pen.stroke()
-      const done = phase(time, g.at + 0.5, g.at + 0.9)
-      const col = done > 0.5 ? (g.high ? CORAL : BLUE) : INK
-      text(pen, csv.x + 7, y + 12, g.name, 0.92, { size: 11, weight: 600, font: MONO, color: col })
-      text(pen, csv.x + csv.w - 7, y + 12, g.val.toFixed(1), 0.88, { size: 11, font: MONO, align: 'right', color: col })
+  /** layers: 층마다 노드 좌표. wave: 신호가 지나는 층 번호. target: 켜질 출력. learn: 가중치가 익은 정도 */
+  function network(pen, layers, r, { wave = -9, target = -1, learn = 1, stir = 0 } = {}) {
+    const last = layers.length - 1
+    pen.lineCap = 'round'
+    layers.slice(0, -1).forEach((A, li) => {
+      const near = clamp(1 - Math.abs(wave - li - 0.5) * 1.25)
+      A.forEach((a, i) => layers[li + 1].forEach((b, j) => {
+        const w = ((i * 7 + j * 5 + li * 3 + i * j) % 5) / 4
+        const hue = [PALE, SKY, MINT, [146, 168, 208], [96, 180, 164]][(i + 2 * j + li) % 5]
+        const mid = (a[0] + b[0]) / 2
+        const wob = stir * (0.5 + 0.5 * Math.sin(9 * w + 7 * learn + j))
+        const line = new Path2D()
+        line.moveTo(...a)
+        line.bezierCurveTo(mid, a[1], mid, b[1], ...b)
+        pen.strokeStyle = rgb(tint([188, 201, 222], hue, learn))
+        pen.lineWidth = r * (mix(0.12, 0.08 + 0.3 * w, learn) + 0.12 * wob)
+        pen.stroke(line)
+        const on = Math.min(1, 1.7 * near) * (li === last - 1 ? (j === target ? 1 : 0) : 0.25 + 0.75 * w)
+        if (on > 0.05) {
+          pen.strokeStyle = rgb(li === last - 1 ? tint(STATE[target], WHITE, 0.15) : [250, 188, 72], on)
+          pen.lineWidth = r * (0.14 + 0.26 * w)
+          pen.stroke(line)
+        }
+      }))
     })
-
-    // 파이썬 코드 문서 (filter.py)
-    paper(pen, code.x, code.y, code.w, code.h, 4)
-    text(pen, code.x + 8, code.y + 15, 'filter.py', 0.95, { size: 11, weight: 600, font: MONO, color: TEAL })
-    pen.strokeStyle = rgba(INK, 0.12)
-    pen.beginPath()
-    pen.moveTo(code.x + 5, code.y + 21)
-    pen.lineTo(code.x + code.w - 5, code.y + 21)
-    pen.stroke()
-
-    let condGlow = 0
-    let activeGene = null
-    for (const g of GENES) {
-      const c = lit(time, g.at + 0.22, g.at + 0.75)
-      if (c > condGlow) {
-        condGlow = c
-        activeGene = g
-      }
-    }
-    const finalCue = 0.45 * phase(time, 28, 29.5)
-    const ifGlow = Math.max(condGlow, finalCue)
-
-    const lineY = (n) => code.y + (narrow ? 36 : 40) + n * (narrow ? 16.5 : 19)
-    if (ifGlow > 0) {
-      pen.fillStyle = rgba(MARK, 0.85 * ifGlow)
-      pen.beginPath()
-      pen.roundRect(code.x + 5, lineY(1) - 11.5, code.w - 10, 16, 3)
-      pen.fill()
-    }
-    const lines = [
-      'for g in csv:',
-      view.L(' if 발현 > 2.0:', ' if expr > 2.0:'),
-      '  up.add(g)',
-      ' else:',
-      '  low.add(g)',
-    ]
-    lines.forEach((ln, i) => {
-      text(pen, code.x + 8, lineY(i), ln, i === 1 ? 1 : 0.86, {
-        size: 11,
-        weight: i === 1 ? 600 : 400,
-        font: MONO,
-        color: i === 1 ? INK : i === 2 ? CORAL : i === 4 ? BLUE : INK,
+    layers.forEach((A, li) => {
+      const near = clamp(1 - Math.abs(wave - li) * 1.5)
+      A.forEach(([x, y], i) => {
+        const hue = li === last ? tint(STATE[i], WHITE, 0.12) : li === 0 ? NAVY2 : BALL[(i * 2 + li) % 5]
+        ball(pen, x, y, r, hue, li === last ? (i === target ? near : 0) : near * 0.8)
       })
     })
-    // 하단 판정 배지 (low.add(g) 아래로 충분한 간격 확보)
-    if (activeGene && condGlow > 0.18) {
-      const res = activeGene.high ? `${activeGene.name} > 2.0` : `${activeGene.name} <= 2.0`
-      const py = code.y + code.h - 22
-      pen.fillStyle = rgba(activeGene.high ? CORAL : BLUE, 0.92 * condGlow)
-      pen.beginPath()
-      pen.roundRect(code.x + 8, py, code.w - 16, 17, 8.5)
-      pen.fill()
-      text(pen, code.x + code.w / 2, py + 12.2, res, condGlow, { size: 11, weight: 600, font: MONO, align: 'center', color: [255, 255, 255] })
-    }
+  }
+  const column = (x, ys) => ys.map((y) => [x, y])
 
-    // 출력 분류 상자 (위: > 2.0, 아래: <= 2.0)
-    const boxH = (out1.h - 8) / 2
-    const topBox = { x: out1.x, y: out1.y, w: out1.w, h: boxH }
-    const botBox = { x: out1.x, y: out1.y + boxH + 8, w: out1.w, h: boxH }
+  /* ---- 배치 ---- */
 
-    for (const [box, label, col] of [
-      [topBox, '> 2.0', CORAL],
-      [botBox, '<= 2.0', BLUE],
-    ]) {
-      paper(pen, box.x, box.y, box.w, box.h, 4, 5)
-      pen.fillStyle = rgba(col, 0.14)
-      pen.beginPath()
-      pen.roundRect(box.x + 1, box.y + 1, box.w - 2, 18, [3, 3, 0, 0])
-      pen.fill()
-      text(pen, box.x + box.w / 2, box.y + 14, label, 1, { size: 11, weight: 600, font: MONO, align: 'center', color: col })
-    }
+  function setup(view) {
+    const n = view.narrow
+    const W = n ? 350 : 722
+    const H = n ? 604 : 458
+    P = { n, W, H, font: view.font, dense: Math.min(3, window.devicePixelRatio || 1) * Math.max(1, document.querySelector('canvas').clientWidth / W || 1) }
+    cache = {}
+    P.stage = n ? [8, 52, 334, 544] : [14, 66, 694, 380]
+    P.tabs = [0, 1, 2].map((i) => (n ? [8 + i * 112.5, 8, 109, 38] : [14 + i * 234, 12, 226, 46]))
 
-    // 분류 완료 유전자 + if 줄을 가리지 않고 카드 하단 판정 영역을 경유해 이동하는 행 칩
-    let hiIdx = 0
-    let loIdx = 0
-    GENES.forEach((g, i) => {
-      const slot = g.high ? hiIdx++ : loIdx++
-      const targetBox = g.high ? topBox : botBox
-      const tx = targetBox.x + targetBox.w / 2
-      const ty = targetBox.y + 28 + slot * (narrow ? 14.5 : 16.5)
-      const sx = csv.x + csv.w - 14
-      const sy = rowY0 + i * rowH + 8
-      // 코드 카드 오른쪽 가장자리(조건 판정 출구)를 거쳐 if 문장을 가리지 않음
-      const mx = code.x + code.w - 4
-      const my = g.high ? topBox.y + topBox.h * 0.55 : botBox.y + botBox.h * 0.45
+    // 1.0
+    P.table = n ? { x: 20, y: 66, w: 134, h: 194, top: 48, row: 23.5 } : { x: 34, y: 92, w: 148, h: 262, top: 58, row: 32.5 }
+    P.coder = n ? { x: 246, y: 166, w: 134 } : { x: 285, y: 346, w: 128 }
+    P.code = n ? { x: 20, y: 280, w: 310, h: 122, top: 37, line: 17.5, size: 12 } : { x: 206, y: 90, w: 252, h: 150, top: 47, line: 21, size: 12.5 }
+    P.plot = n ? { x: 20, y: 414, w: 310, h: 172, base: 578, unit: 41, cols: [80, 124, 168, 214, 260, 306] } : { x: 482, y: 90, w: 210, h: 338, base: 420, unit: 80, cols: [506, 537, 568, 598, 631, 669] }
 
-      const t1 = phase(time, g.at, g.at + 0.45)
-      const t2 = phase(time, g.at + 0.55, g.at + 1.15)
-      const col = g.high ? CORAL : BLUE
+    // 2.0
+    P.lens = n ? { x: 98, y: 150, r: 80 } : { x: 130, y: 184, r: 95 }
+    P.scope = n ? { x: 262, y: 156, w: 116 } : { x: 126, y: 370, w: 98 }
+    const out = n ? [326, 422, 518] : [142, 254, 366]
+    const hid = n ? [300, 380, 460, 540] : [116, 208, 300, 392]
+    const lx = n ? [36, 94, 152, 210] : [272, 350, 428, 506]
+    P.net = [column(lx[0], out), column(lx[1], hid), column(lx[2], hid), column(lx[3], out)]
+    P.ball = n ? 10.5 : 13
+    P.folder = { x: n ? 285 : 626, ys: out, w: n ? 96 : 126, card: n ? 32 : 40 }
+    P.netLabel = n ? 572 : 425
 
-      if (t2 >= 1) {
-        text(pen, tx, ty + 3, g.name, 1, { size: 11, weight: 600, font: MONO, align: 'center', color: col })
-      } else if (t1 > 0 && t2 === 0) {
-        // CSV 행에서 filter.py 왼쪽 경계로 이동하는 작은 스파크
-        spark(pen, [sx, sy], [code.x + 2, lineY(1) - 4], 0.08, t1, DEEP)
-      } else if (t2 > 0) {
-        const cx = mix(mx, tx, t2)
-        const cy = mix(my, ty, t2) - 8 * Math.sin(Math.PI * t2)
+    // 3.0
+    P.who = n ? { x: 52, y: 104, r: 36 } : { x: 84, y: 142, r: 48 }
+    P.say = n ? { x: 104, y: 74, w: 226, h: 50 } : { x: 148, y: 98, w: 142, h: 74 }
+    P.bot = n ? { x: 175, y: 194, w: 130 } : { x: 361, y: 184, w: 196 }
+    P.lap = n ? { x: 20, y: 262, w: 148, h: 92 } : { x: 42, y: 230, w: 188, h: 126 }
+    P.mon = n ? { x: 182, y: 262, w: 148, h: 92 } : { x: 492, y: 230, w: 188, h: 122 }
+    P.desk = n ? 366 : 374
+    P.report = n ? { x: 24, y: 384, w: 302, h: 200 } : { x: 250, y: 284, w: 222, h: 152 }
+    P.raw = n ? { sheet: [40, 178], photo: [310, 178], s: 0.86 } : { sheet: [560, 128], photo: [640, 128], s: 1.12 }
+    const m = P.mon
+    const mx = [0.4, 0.62, 0.84].map((k) => m.x + m.w * k)
+    const my = (k) => m.y + m.h * k
+    P.mini = [column(mx[0], [0.24, 0.5, 0.76].map(my)), column(mx[1], [0.16, 0.39, 0.62, 0.85].map(my)), column(mx[2], [0.24, 0.5, 0.76].map(my))]
+  }
+
+  /* ---- 단계 이름과 무대 ---- */
+
+  function tabs(pen, time) {
+    const names = [
+      ['소프트웨어 1.0', '규칙 코드'],
+      ['소프트웨어 2.0', '신경망'],
+      ['소프트웨어 3.0', '자연어 에이전트'],
+    ]
+    const now = [1 - phase(time, CUT1 - 0.3, CUT1 + 0.3), phase(time, CUT1 - 0.3, CUT1 + 0.3) * (1 - phase(time, CUT2 - 0.3, CUT2 + 0.3)), phase(time, CUT2 - 0.3, CUT2 + 0.3)]
+    P.tabs.forEach(([x, y, w, h], i) => {
+      const on = now[i]
+      round(pen, x, y, w, h, 10, 'rgba(255,255,255,0.5)')
+      if (on > 0.01) {
         pen.save()
-        pen.fillStyle = rgba(col, 0.94)
-        pen.beginPath()
-        pen.roundRect(cx - 25, cy - 8.5, 50, 17, 8.5)
-        pen.fill()
-        text(pen, cx, cy + 3.5, g.name, 1, { size: 11, weight: 600, font: MONO, align: 'center', color: [255, 255, 255] })
+        pen.globalAlpha = on
+        sheet(pen, x, y, w, h, 10, '#fff', 0.8)
+        round(pen, x + 12, y + h - 3, w - 24, 3, [3, 3, 0, 0], rgb(ERA[i]))
         pen.restore()
       }
+      const r = P.n ? 0 : 16
+      if (r) {
+        const cx = x + 28
+        const cy = y + h / 2 - 1
+        disc(pen, cx, cy, r, rgb([PALE, MINT, CREAM][i]))
+        pen.save()
+        pen.beginPath()
+        pen.arc(cx, cy, r, 0, 2 * Math.PI)
+        pen.clip()
+        if (i === 0) art(pen, 'coder', cx + 9, cy + 30, 54)
+        if (i === 1) network(pen, [column(cx - 9, [cy - 5, cy + 6]), column(cx, [cy - 9, cy, cy + 9]), column(cx + 9, [cy - 6, cy + 5])], 2.7)
+        if (i === 2) art(pen, 'agent', cx, cy + 12, 58)
+        pen.restore()
+      }
+      const tx = P.n ? x + w / 2 : x + 54
+      const align = P.n ? 'center' : 'left'
+      const color = tint(SOFT, INK, on)
+      text(pen, tx, y + h / 2 - (P.n ? 8 : 9), names[i][0], { size: P.n ? 12 : 13.5, weight: 600, color, align })
+      text(pen, tx, y + h / 2 + (P.n ? 7.5 : 9), names[i][1], { size: P.n ? 11 : 12, color: tint(SOFT, ERA[i], on), align })
     })
   }
 
-  /* ---- 2.0 소프트웨어 패널 (로봇 없음, 신경망 층) ---- */
-
-  function drawEra2(pen, time, view) {
-    const { p2, slide, net, out2, layers, narrow } = P
-    const active = lit(time, 9.0, 17.6)
-    panel(pen, p2, view.L('소프트웨어 2.0 (신경망)', 'Software 2.0 (Neural net)'), '2.0', active)
-
-    paper(pen, slide.x, slide.y, slide.w, slide.h, 4)
-    text(pen, slide.x + slide.w / 2, slide.y + 15, view.L('세포 사진', 'Cell imgs'), 0.95, { size: 11, weight: 600, align: 'center', color: TEAL })
-
-    const cellR = narrow ? 10 : 11.5
-    const cellPos = (i) => [slide.x + slide.w / 2, slide.y + 33 + i * (narrow ? 22.5 : 26)]
-
-    let curCell = null
-    let curProg = -1
-    for (const c of CELLS) {
-      const p = (time - c.at) / 1.45
-      if (p >= 0 && p <= 1) {
-        curCell = c
-        curProg = p
-      }
-    }
-
-    CELLS.forEach((c, i) => {
-      const [cx, cy] = cellPos(i)
-      const g = lit(time, c.at - 0.15, c.at + 0.35)
-      drawCell(pen, cx, cy, cellR, c.kind, 1, g)
-    })
-
-    // 신경망 카드 (로봇 없음)
-    paper(pen, net.x, net.y, net.w, net.h, 4)
-    text(pen, net.x + net.w / 2, net.y + 15, view.L('신경망 층', 'Network layers'), 0.92, { size: 11, weight: 600, align: 'center', color: TEAL })
-
-    const wave = curCell ? curProg * 3.2 : -1
-    for (let li = 0; li < layers.length - 1; li++) {
-      const A = layers[li]
-      const B = layers[li + 1]
-      const edgeHot = curCell ? clamp(1 - Math.abs(wave - (li + 0.5)) * 1.4) : 0
-      for (let i = 0; i < A.length; i++) {
-        for (let j = 0; j < B.length; j++) {
-          const isTarget = curCell && li === 2 && j === curCell.kind
-          const wBias = ((i * 3 + j * 5 + li) % 4) / 4
-          const hot = edgeHot * (isTarget ? 1 : 0.45 + 0.55 * wBias)
-          pen.strokeStyle = hot > 0.15 ? rgba(isTarget ? STATE_COLOR[curCell.kind] : DEEP, 0.25 + 0.7 * hot) : rgba(INK, 0.14 + 0.14 * wBias)
-          pen.lineWidth = hot > 0.15 ? 1.1 + 1.1 * hot : 0.7 + 0.6 * wBias
-          pen.beginPath()
-          pen.moveTo(A[i][0], A[i][1])
-          pen.lineTo(B[j][0], B[j][1])
-          pen.stroke()
-        }
-      }
-    }
-
-    layers.forEach((L, li) => {
-      const nodeHot = curCell ? clamp(1 - Math.abs(wave - li) * 1.6) : 0
-      L.forEach(([nx, ny], ni) => {
-        const outMatch = li === 3 && curCell && ni === curCell.kind && nodeHot > 0.2
-        if (nodeHot > 0.25 && (li < 3 || outMatch)) {
-          dotAt(pen, nx, ny, 7.5, MARK, 0.72 * nodeHot)
-        }
-        const fill = li === 3 ? STATE_COLOR[ni] : li === 0 ? TEAL : INK
-        dotAt(pen, nx, ny, 4.4, fill, li === 3 ? 0.95 : 0.8)
-        dotAt(pen, nx, ny, 2, [255, 255, 255], 0.85)
-      })
-    })
-    text(pen, layers[0][0][0], net.y + net.h - 7, view.L('입력', 'In'), 0.75, { size: 11, align: 'center' })
-    text(pen, (layers[1][0][0] + layers[2][0][0]) / 2, net.y + net.h - 7, view.L('은닉', 'Hidden'), 0.75, { size: 11, align: 'center' })
-    text(pen, layers[3][0][0], net.y + net.h - 7, view.L('출력', 'Out'), 0.75, { size: 11, align: 'center' })
-
-    const names = [view.L('생존', 'Live'), view.L('분열', 'Div'), view.L('사멸', 'Dead')]
-    const binH = (out2.h - 10) / 3
-    for (let k = 0; k < 3; k++) {
-      const by = out2.y + k * (binH + 5)
-      paper(pen, out2.x, by, out2.w, binH, 4, 5)
-      const count = CELLS.filter((c) => c.kind === k && time >= c.at + 1.38).length
-      const flash = curCell && curCell.kind === k && curProg > 0.75 ? phase(curProg, 0.75, 0.95) : 0
-      if (flash > 0) {
-        pen.fillStyle = rgba(MARK, 0.55 * flash)
-        pen.beginPath()
-        pen.roundRect(out2.x + 1, by + 1, out2.w - 2, binH - 2, 3)
-        pen.fill()
-      }
-      pen.fillStyle = rgba(STATE_COLOR[k], 0.16)
-      pen.beginPath()
-      pen.roundRect(out2.x + 1, by + 1, out2.w - 2, 17, [3, 3, 0, 0])
-      pen.fill()
-      text(pen, out2.x + out2.w / 2, by + 13.5, names[k], 1, { size: 11, weight: 600, align: 'center', color: STATE_COLOR[k] })
-
-      for (let m = 0; m < count; m++) {
-        drawCell(pen, out2.x + 18 + m * 24, by + 31, 8.2, k, 1, 0)
-      }
-    }
-
-    if (curCell) {
-      const idx = CELLS.indexOf(curCell)
-      const [sx, sy] = cellPos(idx)
-      if (curProg < 0.28) {
-        const e = phase(curProg, 0, 0.28)
-        const [tx, ty] = layers[0][1]
-        drawCell(pen, mix(sx, tx, e), mix(sy, ty, e) - 10 * Math.sin(Math.PI * e), 9.5, curCell.kind, 1, 0.85)
-      } else if (curProg > 0.72) {
-        const e = phase(curProg, 0.72, 1)
-        const [ox, oy] = layers[3][curCell.kind]
-        const tx = out2.x + out2.w / 2
-        const ty = out2.y + curCell.kind * (binH + 5) + 31
-        drawCell(pen, mix(ox, tx, e), mix(oy, ty, e) - 8 * Math.sin(Math.PI * e), 9, curCell.kind, 1, 0.85)
-      }
-    }
-  }
-
-  /* ---- 3.0 소프트웨어 패널 (자연어 에이전트) ---- */
-
-  function drawEra3(pen, time, view) {
-    const { p3, ed3, nn3, agent, bubblePos, report, miniLayers, narrow } = P
-    const active = lit(time, 17.8, 29.8)
-    panel(pen, p3, view.L('소프트웨어 3.0 (자연어 에이전트)', 'Software 3.0 (LLM agent)'), '3.0', active)
-
-    // 자연어 요청 말풍선
-    const bAlpha = phase(time, 18.0, 18.7)
-    if (bAlpha > 0) {
-      const promptStr = narrow
-        ? view.L('"세포 분류 후 평균 보고서 작성"', '"Classify cells & write report"')
-        : view.L('"세포 분류 뒤 발현 평균 보고서 작성해 줘"', '"Classify cells, average, write report"')
-      pen.save()
-      pen.globalAlpha = bAlpha
-      pen.font = `600 11.5px ${P.font}`
-      const bw = Math.min(p3.w - 20, pen.measureText(promptStr).width + 24)
-      const bx = bubblePos[0] - bw / 2
-      const by = bubblePos[1] - 11
-      const talkGlow = lit(time, 18.2, 20.2)
-      if (talkGlow > 0) {
-        pen.fillStyle = rgba(MARK, 0.65 * talkGlow)
-        pen.beginPath()
-        pen.roundRect(bx - 3, by - 3, bw + 6, 29, 14)
-        pen.fill()
-      }
-      pen.fillStyle = rgba(INK, 0.94)
-      pen.beginPath()
-      pen.roundRect(bx, by, bw, 23, 11.5)
-      pen.fill()
-      text(pen, bubblePos[0], by + 15.5, promptStr, 1, { size: 11.5, weight: 600, align: 'center', color: [255, 255, 255] })
-      pen.restore()
-    }
-
-    // 왼쪽 카드: 코드 편집기 (1.0 도구 호출)
-    const edGlow = lit(time, 20.6, 23.6)
-    if (edGlow > 0) {
-      pen.fillStyle = rgba(MARK, 0.6 * edGlow)
-      pen.beginPath()
-      pen.roundRect(ed3.x - 4, ed3.y - 4, ed3.w + 8, ed3.h + 8, 7)
-      pen.fill()
-    }
-    paper(pen, ed3.x, ed3.y, ed3.w, ed3.h, 5)
-    text(pen, ed3.x + 8, ed3.y + 16, narrow ? view.L('1.0 코드', '1.0 Code') : view.L('1.0 코드 편집기', '1.0 Code editor'), 1, { size: 11, weight: 600, color: TEAL })
-    const codeDone = phase(time, 21.0, 22.8)
-    const codeLines = narrow
-      ? ['mean(df)', 't_test()', 'out = 2.9']
-      : ['df = read("expr.csv")', 'up = df[val > 2.0]', 'mean_t = 2.9', 'mean_c = 1.1', 'save_table(up)']
-    codeLines.forEach((ln, i) => {
-      const show = phase(time, 20.8 + i * 0.32, 21.2 + i * 0.32)
-      if (show <= 0) return
-      const ly = ed3.y + (narrow ? 34 + i * 17 : 39 + i * 22)
-      const fresh = lit(time, 20.8 + i * 0.32, 21.6 + i * 0.32)
-      if (fresh > 0) {
-        pen.fillStyle = rgba(MARK, 0.65 * fresh)
-        pen.fillRect(ed3.x + 6, ly - 11, ed3.w - 12, 15)
-      }
-      text(pen, ed3.x + 8, ly, ln, show, { size: 11, font: MONO, color: i >= 2 ? CORAL : INK })
-    })
-    if (!narrow && codeDone > 0.7) {
-      pen.fillStyle = rgba(SAGE, 0.16 * codeDone)
-      pen.beginPath()
-      pen.roundRect(ed3.x + 8, ed3.y + ed3.h - 28, ed3.w - 16, 20, 4)
-      pen.fill()
-      text(pen, ed3.x + ed3.w / 2, ed3.y + ed3.h - 14, view.L('계산 완료: 3종 > 2.0', 'Done: 3 genes > 2.0'), codeDone, { size: 11, weight: 600, align: 'center', color: SAGE })
-    }
-
-    // 오른쪽 카드: 신경망 모델 (2.0 도구 호출)
-    const nnGlow = lit(time, 24.0, 27.0)
-    if (nnGlow > 0) {
-      pen.fillStyle = rgba(MARK, 0.6 * nnGlow)
-      pen.beginPath()
-      pen.roundRect(nn3.x - 4, nn3.y - 4, nn3.w + 8, nn3.h + 8, 7)
-      pen.fill()
-    }
-    paper(pen, nn3.x, nn3.y, nn3.w, nn3.h, 5)
-    text(pen, nn3.x + 8, nn3.y + 16, narrow ? view.L('2.0 모델', '2.0 Model') : view.L('2.0 신경망 모델', '2.0 Neural net'), 1, { size: 11, weight: 600, color: TEAL })
-
-    const nnWave = (time - 24.4) / 1.8
-    for (let li = 0; li < miniLayers.length - 1; li++) {
-      const A = miniLayers[li]
-      const B = miniLayers[li + 1]
-      const hot = nnWave >= 0 && nnWave <= 1.2 ? clamp(1 - Math.abs(nnWave * 2.2 - (li + 0.5)) * 1.4) : 0
-      for (const a of A) {
-        for (const b of B) {
-          pen.strokeStyle = hot > 0.1 ? rgba(DEEP, 0.25 + 0.65 * hot) : rgba(INK, 0.18)
-          pen.lineWidth = hot > 0.1 ? 1.4 : 0.8
-          pen.beginPath()
-          pen.moveTo(a[0], a[1])
-          pen.lineTo(b[0], b[1])
-          pen.stroke()
-        }
-      }
-    }
-    miniLayers.forEach((L, li) => {
-      const hot = nnWave >= 0 && nnWave <= 1.2 ? clamp(1 - Math.abs(nnWave * 2.2 - li) * 1.6) : 0
-      L.forEach(([nx, ny], ni) => {
-        if (hot > 0.2) dotAt(pen, nx, ny, 6.2, MARK, 0.7 * hot)
-        dotAt(pen, nx, ny, 3.6, li === 2 ? STATE_COLOR[ni] : TEAL, 0.92)
-      })
-    })
-    const nnDone = phase(time, 25.8, 26.8)
-    if (!narrow && nnDone > 0) {
-      pen.fillStyle = rgba(PLUM, 0.15 * nnDone)
-      pen.beginPath()
-      pen.roundRect(nn3.x + 8, nn3.y + nn3.h - 28, nn3.w - 16, 20, 4)
-      pen.fill()
-      // 2.0 분류 개수와 정확히 일치: 생존 2, 분열 2, 사멸 1
-      text(pen, nn3.x + nn3.w / 2, nn3.y + nn3.h - 14, view.L('생존 2, 분열 2, 사멸 1', 'Live 2, Div 2, Dead 1'), nnDone, { size: 11, weight: 600, align: 'center', color: PLUM })
-    }
-
-    // 연결 점선 (에이전트 라벨과 겹치지 않게 아래쪽에서 시작)
-    const sc = narrow ? 0.64 : 0.76
-    const labelBottom = agent[1] + 29 * sc + 17
-    const leftLink = [ed3.x + ed3.w, ed3.y + ed3.h * 0.45]
-    const rightLink = [nn3.x, nn3.y + nn3.h * 0.45]
-    const repTop = [report.x + report.w / 2, report.y]
-
+  function stage(pen, mixes) {
+    const [x, y, w, h] = P.stage
+    sheet(pen, x, y, w, h, 14, '#fff', 0.7)
     pen.save()
-    pen.setLineDash([4, 3])
-    pen.lineWidth = 1.2
-    pen.strokeStyle = rgba(TEAL, 0.35 + 0.5 * phase(time, 20.0, 20.6))
     pen.beginPath()
-    pen.moveTo(agent[0] - 22 * sc, agent[1])
-    pen.lineTo(leftLink[0], leftLink[1])
-    pen.stroke()
-
-    pen.strokeStyle = rgba(TEAL, 0.35 + 0.5 * phase(time, 23.6, 24.2))
+    pen.roundRect(x, y, w, h, 14)
+    pen.clip()
+    const tone = [[226, 235, 247], [222, 241, 236], [252, 240, 216]]
+    const c = [0, 1, 2].map((k) => tone.reduce((s, t, i) => s + t[k] * mixes[i], 0) / mixes.reduce((a, b) => a + b, 0))
+    const g = pen.createLinearGradient(0, y, 0, y + h)
+    g.addColorStop(0, rgb(tint(c, WHITE, 0.72)))
+    g.addColorStop(1, rgb(tint(c, WHITE, 0.12)))
+    pen.fillStyle = g
+    pen.fillRect(x, y, w, h)
+    // 바닥의 완만한 언덕
+    pen.fillStyle = rgb(tint(c, NAVY2, 0.05), 0.75)
     pen.beginPath()
-    pen.moveTo(agent[0] + 22 * sc, agent[1])
-    pen.lineTo(rightLink[0], rightLink[1])
-    pen.stroke()
+    const f = y + h * (P.n ? 0.9 : 0.84)
+    pen.moveTo(x, f)
+    pen.bezierCurveTo(x + w * 0.3, f - 26, x + w * 0.62, f + 22, x + w, f - 12)
+    pen.lineTo(x + w, y + h)
+    pen.lineTo(x, y + h)
+    pen.fill()
+  }
 
-    if (repTop[1] > labelBottom + 3) {
-      pen.strokeStyle = rgba(TEAL, 0.3 + 0.5 * phase(time, 22.8, 23.5))
-      pen.beginPath()
-      pen.moveTo(agent[0], labelBottom)
-      pen.lineTo(repTop[0], repTop[1])
-      pen.stroke()
-    }
-    pen.restore()
+  /* ---- 1.0: 사람이 적은 기준이 표의 행을 나눈다 ---- */
 
-    // 호출 스파크
-    spark(pen, [bubblePos[0], bubblePos[1] + 12], [agent[0], agent[1] - 22 * sc], 0, (time - 18.8) / 0.8)
-    spark(pen, [agent[0] - 18 * sc, agent[1]], leftLink, -0.1, (time - 19.9) / 0.9)
-    spark(pen, leftLink, [report.x + 28, report.y + 12], 0.14, (time - 22.6) / 0.9, CORAL)
-    spark(pen, [agent[0] + 18 * sc, agent[1]], rightLink, 0.1, (time - 23.5) / 0.9)
-    spark(pen, rightLink, [report.x + report.w - 28, report.y + 12], -0.14, (time - 26.2) / 0.9, SAGE)
+  function era1(pen, time) {
+    const { table: t, coder, code, plot, n } = P
 
-    // 분석 보고서 문서 (report.md)
-    const repAlpha = phase(time, 22.6, 23.4)
-    if (repAlpha > 0) {
-      pen.save()
-      pen.globalAlpha = repAlpha
-      const repGlow = Math.max(lit(time, 23.2, 24.4), lit(time, 26.8, 28.4))
-      if (repGlow > 0) {
-        pen.fillStyle = rgba(MARK, 0.55 * repGlow)
-        pen.beginPath()
-        pen.roundRect(report.x - 4, report.y - 4, report.w + 8, report.h + 8, 7)
-        pen.fill()
+    // 노트북 화면을 크게 비추는 빛
+    const ch = coder.w * ratio('coder')
+    const screen = [coder.x + coder.w * 0.43, coder.y - ch * 0.14]
+    const beam = n
+      ? [[screen[0] + 5, screen[1] - ch * 0.08], [code.x + code.w - 8, code.y + 6], [code.x + 60, code.y + 6], [screen[0] - 6, screen[1] + ch * 0.09]]
+      : [[screen[0] + 6, screen[1] - ch * 0.09], [code.x + code.w - 10, code.y + code.h - 6], [code.x + 40, code.y + code.h - 6], [screen[0] - 7, screen[1] + ch * 0.08]]
+    const light = pen.createLinearGradient(0, screen[1], 0, n ? code.y : code.y + code.h)
+    light.addColorStop(0, rgb(SKY, 0.5))
+    light.addColorStop(1, rgb(SKY, 0.16))
+    pen.fillStyle = light
+    pen.beginPath()
+    beam.forEach((p, i) => (i ? pen.lineTo(...p) : pen.moveTo(...p)))
+    pen.fill()
+
+    // 발현 표
+    sheet(pen, t.x, t.y, t.w, t.h, 9)
+    round(pen, t.x, t.y, t.w, n ? 24 : 28, [9, 9, 0, 0], rgb(NAVY2))
+    text(pen, t.x + 11, t.y + (n ? 12 : 14), 'expr.csv', { size: 12, weight: 600, font: MONO, color: WHITE })
+    text(pen, t.x + t.w - 11, t.y + (n ? 12 : 14), '모의값', { size: 11, color: PALE, align: 'right' })
+    const heads = t.y + t.top - 12
+    text(pen, t.x + 11, heads, '유전자', { size: 11.5, color: SOFT })
+    text(pen, t.x + t.w - 11, heads, '발현값', { size: 11.5, color: SOFT, align: 'right' })
+    const rowY = (i) => t.y + t.top + (i + 0.5) * t.row
+    GENES.forEach((g, i) => {
+      const y = rowY(i)
+      const read = lit(time, g.at - 0.1, g.at + 0.35)
+      const done = phase(time, g.at + 0.5, g.at + 0.8)
+      const hue = tint(INK, g.high ? CORAL : BLUE, done)
+      if (read > 0) round(pen, t.x + 4, y - t.row / 2 + 1, t.w - 8, t.row - 2, 5, rgb(AMBER, 0.34 * read))
+      text(pen, t.x + 11, y - 2, g.name, { size: 12, weight: 600, font: MONO, color: hue })
+      text(pen, t.x + t.w - 11, y - 2, g.val.toFixed(1), { size: 12, font: MONO, align: 'right', color: hue })
+      const full = t.w - 22
+      round(pen, t.x + 11, y + t.row / 2 - 5, full, 2.4, 1.2, rgb(PALE, 0.55))
+      round(pen, t.x + 11, y + t.row / 2 - 5, (full * g.val) / 4, 2.4, 1.2, rgb(tint(tint(NAVY2, WHITE, 0.35), g.high ? CORAL : BLUE, done)))
+    })
+
+    // 연구자와, 노트북 화면을 크게 비춘 코드 창
+    shade(pen, coder.x, coder.y + ch / 2 - 2, coder.w * 0.52, 6)
+    art(pen, 'coder', coder.x, coder.y, coder.w)
+
+    sheet(pen, code.x, code.y, code.w, code.h, 10, rgb(NAVY))
+    round(pen, code.x, code.y, code.w, 25, [10, 10, 0, 0], rgb(tint(NAVY, WHITE, 0.1)))
+    ;[CORAL, AMBER, [120, 196, 178]].forEach((c, i) => disc(pen, code.x + 14 + i * 13, code.y + 12.5, 3.8, rgb(tint(c, WHITE, 0.12))))
+    text(pen, code.x + 58, code.y + 12.5, 'filter.py', { size: 11.5, font: MONO, color: PALE })
+
+    const active = GENES.find((g) => time >= g.at + 0.38 && time < g.at + 1.3)
+    const check = active ? lit(time, active.at + 0.38, active.at + 0.86) : 0
+    const lineY = (i) => code.y + code.top + i * code.line
+    const typed = clamp((time - 0.3) / 1.2)
+    const cond = '발현'
+    const lines = [
+      [['for', SKY], [' g ', WHITE], ['in', SKY], [' csv:', WHITE]],
+      [['  if', SKY], [` ${cond} > `, WHITE], ['2.0', [255, 205, 112]], [':', WHITE]],
+      [['    up', [255, 168, 146]], ['.add(g)', WHITE]],
+      [['  else', SKY], [':', WHITE]],
+      [['    low', [158, 192, 244]], ['.add(g)', WHITE]],
+    ]
+    round(pen, code.x + 7, lineY(1) - code.line / 2 + 0.5, code.w - 14, code.line - 1, 5, rgb(AMBER, 0.14 + 0.3 * check))
+    let left = typed * lines.reduce((s, l) => s + l.reduce((a, [w]) => a + w.length, 0), 0)
+    pen.font = `400 ${code.size}px ${MONO}`
+    let two = [0, 0]
+    lines.forEach((parts, i) => {
+      let x = code.x + 14
+      for (const [word, color] of parts) {
+        const part = word.slice(0, Math.max(0, Math.ceil(left)))
+        left -= word.length
+        text(pen, x, lineY(i), part, { size: code.size, weight: i === 1 ? 600 : 400, font: MONO, color })
+        pen.font = `${i === 1 ? 600 : 400} ${code.size}px ${MONO}`
+        if (word === '2.0') two = [x + pen.measureText('2.0').width / 2, lineY(i)]
+        x += pen.measureText(word).width
       }
-      paper(pen, report.x, report.y, report.w, report.h, 5)
-      text(pen, report.x + 10, report.y + 17, view.L('# 분석 보고서 (report.md)', '# Report (report.md)'), 1, { size: 11.5, weight: 600, color: TEAL })
+    })
+    if (active && check > 0) pill(pen, code.x + code.w - 13, lineY(1), `${active.val.toFixed(1)} ${active.high ? '>' : '≤'} 2.0`, active.high ? [232, 122, 98] : BLUE, { font: MONO, align: 'right', alpha: check, h: code.line - 3, pad: 8 })
 
-      const r1 = phase(time, 23.3, 24.1)
-      const r2 = phase(time, 26.9, 27.7)
-      const r3 = phase(time, 27.7, 28.5)
-      text(pen, report.x + 10, report.y + 35, view.L('1.0 발현 > 2.0: 3종 (평균 2.9)', '1.0 Expr > 2.0: 3 (mean 2.9)'), r1, { size: 11, color: INK })
-      text(pen, report.x + 10, report.y + 52, view.L('2.0 세포: 생존 2, 분열 2, 사멸 1', '2.0 Cells: 2 live, 2 div, 1 dead'), r2, { size: 11, color: INK })
-      text(pen, report.x + 10, report.y + 69, view.L('원본 파일 보존 확인', 'Raw files kept intact'), r3, { size: 11, weight: 600, color: SAGE })
+    // 기준값이 기준선이 되는 그래프
+    const cut = plot.base - 2 * plot.unit
+    const grow = phase(time, 1.85, 2.3)
+    sheet(pen, plot.x, plot.y, plot.w, plot.h, 10, '#fff', 0.8)
+    round(pen, plot.x, plot.y, plot.w, cut - plot.y, [10, 10, 0, 0], rgb(CORAL, 0.1 * grow))
+    round(pen, plot.x, cut, plot.w, plot.y + plot.h - cut, [0, 0, 10, 10], rgb(BLUE, 0.13 * grow))
+    pen.fillStyle = rgb(PALE)
+    pen.fillRect(plot.x + 10, plot.base, plot.w - 20, 1.4)
 
-      const gx = report.x + report.w - 66
-      const gy = report.y + report.h - 15
-      pen.strokeStyle = rgba(INK, 0.45)
-      pen.lineWidth = 0.9
+    text(pen, plot.x + 11, plot.y + 16, '발현값', { size: 11.5, color: SOFT, alpha: n ? 1 - grow : 1 })
+    const upDone = GENES.filter((g) => g.high && time > g.at + 1.3).length
+    const lowDone = GENES.filter((g) => !g.high && time > g.at + 1.3).length
+    const tag = (word, count) => (count ? `${word} ${count}개` : word)
+    const right = plot.x + plot.w - 11
+    text(pen, right, plot.y + 16, tag('기준 초과', upDone), { size: 12.5, weight: 600, color: CORAL, align: 'right', alpha: grow })
+    text(pen, right, cut + (n ? 12 : 17), tag('기준 이하', lowDone), { size: 12.5, weight: 600, color: tint(BLUE, INK, 0.25), align: 'right', alpha: grow })
+
+    GENES.forEach((g) => {
+      const x = plot.cols[g.col]
+      const hue = g.high ? CORAL : BLUE
+      const y1 = plot.base - g.val * plot.unit
+      const rise = phase(time, g.at + 0.9, g.at + 1.4)
+      if (rise > 0) {
+        const y = mix(cut, y1, rise)
+        const bar = pen.createLinearGradient(0, y, 0, plot.base)
+        bar.addColorStop(0, rgb(tint(hue, WHITE, 0.25)))
+        bar.addColorStop(1, rgb(tint(hue, WHITE, 0.72)))
+        round(pen, x - 6, y, 12, plot.base - y, [6, 6, 2, 2], bar)
+      }
+    })
+    pen.strokeStyle = rgb(tint(AMBER, INK, 0.12), grow)
+    pen.lineWidth = 2
+    pen.setLineDash([6, 4])
+    pen.beginPath()
+    pen.moveTo(plot.x + 4, cut)
+    pen.lineTo(mix(plot.x + 4, plot.x + plot.w - 4, grow), cut)
+    pen.stroke()
+    pen.setLineDash([])
+    if (!n) thread(pen, [code.x + code.w, lineY(1)], [plot.x - 6, cut - 10], -34, AMBER, 0.85 * grow)
+    if (n) comet(pen, [two[0], two[1] + 12], [plot.x + 24, cut], 0, clamp((time - 1.5) / 0.6))
+    else comet(pen, [code.x + code.w, lineY(1)], [plot.x - 6, cut - 10], -34, clamp((time - 1.5) / 0.6))
+    pill(pen, plot.x + (n ? 2 : -4), cut, '2.0', [246, 190, 92], { font: MONO, alpha: grow, fg: INK, pad: 7, h: 19, align: n ? 'left' : 'center' })
+
+    // 행이 코드의 조건을 지나 기준선 위아래로 간다
+    GENES.forEach((g, i) => {
+      const hue = g.high ? [218, 104, 80] : BLUE
+      const x = plot.cols[g.col]
+      const go = phase(time, g.at + 0.02, g.at + 0.45)
+      const out = phase(time, g.at + 0.55, g.at + 0.95)
+      const rise = phase(time, g.at + 0.9, g.at + 1.4)
+      const inlet = [code.x + (n ? 166 : 4), lineY(1)]
+      if (go > 0 && go < 1) {
+        const [cx, cy] = arc([t.x + t.w - 30, rowY(i)], inlet, n ? 30 : -14, go)
+        pill(pen, cx, cy, g.name, NAVY2, { size: 11, font: MONO, pad: 6, h: 18 })
+      } else if (out > 0) {
+        const [cx, cy] = arc([code.x + code.w - 24, lineY(1)], [x, cut], n ? 0 : -26, out)
+        pill(pen, cx, mix(cy, plot.base - g.val * plot.unit, rise), g.name, hue, { size: 11, font: MONO, pad: n ? 5 : 4, h: 18, alpha: phase(time, g.at + 0.55, g.at + 0.68) })
+      }
+    })
+  }
+
+  /* ---- 2.0: 사진으로 익힌 신경망이 세포를 나눈다 ---- */
+
+  function lens(pen, x, y, r, time, hide = () => 0) {
+    disc(pen, x, y, r + 7, rgb(WHITE))
+    disc(pen, x, y, r + 4, rgb(NAVY2))
+    const g = pen.createRadialGradient(x - r * 0.3, y - r * 0.35, r * 0.1, x, y, r)
+    g.addColorStop(0, '#31507f')
+    g.addColorStop(1, '#15223f')
+    disc(pen, x, y, r, g)
+    pen.save()
+    pen.beginPath()
+    pen.arc(x, y, r, 0, 2 * Math.PI)
+    pen.clip()
+    ;[[-0.7, 0.1], [0.12, -0.78], [0.78, -0.12], [0.2, 0.72], [-0.1, -0.35], [-0.78, -0.3], [0.62, 0.7]].forEach(([dx, dy], i) => disc(pen, x + dx * r, y + dy * r, r * (0.018 + 0.008 * (i % 3)), rgb(SKY, 0.4)))
+    CELLS.forEach((c, i) => {
+      const cx = x + c.x * r
+      const cy = y + c.y * r
+      const breathe = 1 + 0.02 * Math.sin(1.6 * time + i * 1.7)
+      art(pen, ART[c.kind], cx, cy, c.s * r * breathe, { turn: c.turn + 0.04 * Math.sin(0.8 * time + i), alpha: 1 - 0.68 * hide(c) })
+    })
+    pen.restore()
+    pen.strokeStyle = rgb(WHITE, 0.28)
+    pen.lineWidth = Math.max(1.5, r * 0.035)
+    pen.beginPath()
+    pen.arc(x, y, r * 0.93, Math.PI * 1.08, Math.PI * 1.42)
+    pen.stroke()
+  }
+
+  /** 세포 사진 한 장. mark가 1이면 테두리가 정답이나 분류 결과의 색이 된다. */
+  function photo(pen, x, y, size, kind, { mark = 0, turn = 0, spin = 0, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    const h = size / 2
+    const rim = size * 0.075
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.translate(x, y)
+    pen.rotate(turn)
+    sheet(pen, -h, -h, size, size, size * 0.12, rgb(tint(WHITE, tint(STATE[kind], WHITE, 0.18), mark)), 0.8)
+    round(pen, -h + rim, -h + rim, size - 2 * rim, size - 2 * rim, size * 0.08, '#1d2f57')
+    art(pen, ART[kind], 0, 0, size * [0.72, 0.74, 0.68][kind], { turn: kind === 1 ? spin * 0.5 : spin })
+    pen.restore()
+  }
+
+  function era2(pen, time) {
+    const { lens: l, scope, net, folder, n } = P
+    // 현미경에서 시야로 퍼지는 빛
+    const sh = scope.w * ratio('microscope')
+    const eye = [scope.x - scope.w * 0.36, scope.y - sh * 0.43]
+    const glow = pen.createRadialGradient(...eye, 4, l.x, l.y, l.r)
+    glow.addColorStop(0, rgb(SKY, 0.75))
+    glow.addColorStop(1, rgb(SKY, 0.2))
+    pen.fillStyle = glow
+    pen.beginPath()
+    pen.moveTo(...eye)
+    if (n) {
+      pen.lineTo(l.x + l.r * 0.5, l.y - l.r * 0.9)
+      pen.lineTo(l.x + l.r * 0.72, l.y + l.r * 0.72)
+    } else {
+      pen.lineTo(l.x - l.r * 0.86, l.y + l.r * 0.52)
+      pen.lineTo(l.x + l.r * 0.7, l.y + l.r * 0.72)
+    }
+    pen.fill()
+    shade(pen, scope.x, scope.y + sh / 2 - 1, scope.w * 0.56, 5)
+    art(pen, 'microscope', scope.x, scope.y, scope.w)
+    lens(pen, l.x, l.y, l.r, time, (c) => phase(time, c.at, c.at + 0.25))
+    const name = '세포 사진'
+    if (n) text(pen, l.x, l.y + l.r + 18, name, { size: 12.5, weight: 600, align: 'center' })
+    else text(pen, l.x + l.r * 0.42, l.y + l.r + 14, name, { size: 12.5, weight: 600 })
+
+    // 신경망. 먼저 사진을 받아 연결의 굵기를 익힌다
+    const learn = phase(time, 10.4, 12.3)
+    const stir = lit(time, 10.4, 12)
+    const cur = CELLS.find((c) => time >= c.at && time < c.at + TRIP)
+    const p = cur ? (time - cur.at) / TRIP : -1
+    network(pen, net, P.ball, { learn, stir, wave: cur ? mix(-0.6, 3.35, clamp((p - 0.16) / 0.6)) : -9, target: cur ? cur.kind : -1 })
+    const gate = net[0][1]
+    for (let k = 0; k < 9; k++) {
+      const u = (time - 10.1 - k * 0.2) / 0.75
+      if (u <= 0 || u >= 1) continue
+      const to = net[0][k % 3]
+      const [x, y] = arc(n ? [l.x + 46, l.y + l.r + 22] : [l.x + l.r + 20, l.y + 6], to, -18 + 18 * (k % 3), phase(u, 0, 1))
+      photo(pen, x, y, (n ? 27 : 34) * (1 - 0.4 * u), (k * 2) % 3, { mark: 1, turn: 0.22 * Math.sin(k * 2.1), alpha: Math.min(1, 5 * u, 4 * (1 - u)) })
+    }
+    text(pen, net[0][0][0], P.netLabel, '입력층', { size: 12, color: SOFT, align: 'center' })
+    text(pen, (net[1][0][0] + net[2][0][0]) / 2, P.netLabel, '은닉층', { size: 12, color: SOFT, align: 'center' })
+    text(pen, net[3][0][0], P.netLabel, '출력층', { size: 12, color: SOFT, align: 'center' })
+
+    // 분류된 사진이 꽂히는 폴더
+    const names = ['생존', '분열', '사멸']
+    const { w: fw, card } = folder
+    const spot = (c) => {
+      const same = CELLS.filter((o) => o.kind === c.kind)
+      return [folder.x + (same.length > 1 ? (same.indexOf(c) - 0.5) * card * 1.12 : 0), folder.ys[c.kind] - card * 0.36]
+    }
+    const lean = (c) => [-0.07, 0.06, 0.04, 0.08, -0.05][CELLS.indexOf(c)]
+    folder.ys.forEach((y, k) => {
+      const left = folder.x - fw / 2
+      const count = CELLS.filter((c) => c.kind === k && time >= c.at + TRIP).length
+      const flash = CELLS.reduce((v, c) => (c.kind === k ? Math.max(v, lit(time, c.at + TRIP - 0.1, c.at + TRIP + 0.25)) : v), 0)
+      const back = tint(STATE[k], WHITE, 0.62)
+      thread(pen, [net[3][k][0] + P.ball + 3, y], [left - 2, y], 0, STATE[k], 0.5, 2)
+      halo(pen, folder.x, y, fw * 0.66, STATE[k], 0.35 * flash)
+      shade(pen, folder.x, y + card * 0.86, fw * 0.46, 5, 0.12)
+      round(pen, left + 4, y - card * 0.72, fw * 0.34, 14, 5, rgb(back))
+      round(pen, left, y - card * 0.56, fw, card * 1.38, 7, rgb(back))
+      for (const c of CELLS) if (c.kind === k && time >= c.at + TRIP) photo(pen, ...spot(c), card, k, { mark: 1, turn: lean(c), spin: c.turn })
+      if (cur && cur.kind === k && p > 0.74) {
+        const land = phase(p, 0.76, 1)
+        const [x, py] = arc(net[3][k], spot(cur), n ? -26 : -40, land)
+        photo(pen, x, py, mix(P.ball * 1.8, card, land), k, { mark: land, turn: lean(cur) * land, spin: cur.turn, alpha: phase(p, 0.74, 0.8) })
+      }
+      sheet(pen, left, y + card * 0.1, fw, card * 0.74, 7, rgb(tint(STATE[k], INK, 0.16)), 0.7)
+      text(pen, folder.x, y + card * 0.47, count ? `${names[k]} ${count}장` : names[k], { size: 13, weight: 600, align: 'center', color: WHITE })
+    })
+
+    // 지금 분류하는 사진
+    if (cur && p < 0.27) {
+      const pick = phase(p, 0, 0.24)
+      const [x, y] = arc([l.x + cur.x * l.r, l.y + cur.y * l.r], gate, n ? 0 : -30, pick)
+      halo(pen, x, y, l.r * 0.46, AMBER, 0.9 * (1 - 0.5 * pick))
+      photo(pen, x, y, mix(l.r * 0.66, P.ball * 2.1, pick), cur.kind, { spin: cur.turn, alpha: 1 - phase(p, 0.22, 0.27) })
+    }
+  }
+
+  /* ---- 3.0: 말로 요청하면 에이전트가 두 도구를 부른다 ---- */
+
+  const T3 = { say: 19.9, hear: 21.3, code: 22.2, codeOut: 24.5, net: 25.6, netOut: 28.2, keep: 29.6 }
+
+  function era3(pen, time) {
+    const { who, say, bot, lap, mon, desk, report: r, raw, mini, n } = P
+
+    // 지금 일하는 곳의 광채. 다른 물체를 물들이지 않게 맨 먼저 그린다
+    const bh = bot.w * ratio('agent')
+    const busy = Math.max(lit(time, T3.hear + 0.3, T3.code + 0.6), lit(time, T3.net - 0.5, T3.net + 0.6), lit(time, T3.netOut + 0.8, END - 2))
+    const glowA = lit(time, T3.code, T3.codeOut)
+    const glowB = lit(time, T3.net, T3.netOut)
+    const glow = Math.max(lit(time, T3.codeOut + 0.6, T3.codeOut + 1.4), lit(time, T3.netOut + 0.6, T3.netOut + 1.4), 0.6 * lit(time, T3.keep + 0.3, END))
+    halo(pen, bot.x, bot.y - bh * 0.1, bot.w * 0.52, AMBER, 0.24 + 0.42 * busy)
+    halo(pen, lap.x + lap.w / 2, lap.y + lap.h / 2, lap.w * 0.66, AMBER, 0.5 * glowA)
+    halo(pen, mon.x + mon.w / 2, mon.y + mon.h / 2, mon.w * 0.66, AMBER, 0.5 * glowB)
+    halo(pen, r.x + r.w / 2, r.y + r.h / 2, r.w * 0.66, AMBER, 0.7 * glow)
+
+    // 책상
+    const [sx, , sw] = P.stage
+    round(pen, sx + (n ? 6 : 14), desk, sw - (n ? 12 : 28), 9, 4.5, rgb(tint(TEAL, WHITE, 0.62)))
+    round(pen, sx + (n ? 6 : 14), desk + 5, sw - (n ? 12 : 28), 4, [0, 0, 4, 4], rgb(tint(TEAL, WHITE, 0.42)))
+    if (!n) for (const x of [sx + 38, sx + sw - 46]) round(pen, x, desk + 9, 8, 80, 2, rgb(tint(NAVY2, WHITE, 0.45)))
+
+    // 원본 파일
+    const keep = phase(time, T3.keep, T3.keep + 0.5)
+    const useSheet = lit(time, T3.code, T3.code + 0.9)
+    const usePhoto = lit(time, T3.net, T3.net + 0.9)
+    {
+      const [x, y] = raw.sheet
+      const s = raw.s
+      halo(pen, x, y, 46 * s, AMBER, useSheet)
+      sheet(pen, x - 19 * s, y - 24 * s, 38 * s, 48 * s, 5)
+      round(pen, x - 19 * s, y - 24 * s, 38 * s, 10 * s, [5, 5, 0, 0], rgb(NAVY2))
+      GENES.forEach((g, i) => round(pen, x - 14 * s, y + (-9 + i * 5.3) * s, 7 * s * g.val, 3 * s, 1.5, rgb(tint(g.high ? CORAL : BLUE, WHITE, 0.2))))
+      text(pen, x, y + 36 * s, 'expr.csv', { size: 11, font: MONO, align: 'center', color: SOFT })
+      const [px, py] = raw.photo
+      halo(pen, px, py, 46 * s, AMBER, usePhoto)
+      lens(pen, px, py, 21 * s, time)
+      text(pen, px, py + 36 * s, '세포 사진', { size: 11.5, align: 'center', color: SOFT })
+      for (const [cx, cy] of [[x + 18 * s, y + 20 * s], [px + 19 * s, py + 18 * s]]) check(pen, cx, cy, 8 * keep)
+    }
+
+    // 연구자의 요청
+    disc(pen, who.x, who.y, who.r, rgb(tint(AMBER, WHITE, 0.55)))
+    pen.save()
+    pen.beginPath()
+    pen.rect(who.x - who.r * 1.6, who.y - who.r * 2, who.r * 3.6, who.r * 2.1)
+    pen.arc(who.x, who.y, who.r, 0, 2 * Math.PI)
+    pen.clip()
+    art(pen, 'speaker', who.x + who.r * 0.1, who.y + who.r * 0.1, who.r * 2.05)
+    pen.restore()
+    const talk = phase(time, T3.say, T3.say + 0.4)
+    if (talk > 0) {
+      pen.save()
+      pen.globalAlpha *= talk
+      pen.translate(say.x, say.y + say.h / 2)
+      pen.scale(0.9 + 0.1 * talk, 0.9 + 0.1 * talk)
+      pen.translate(-say.x, -say.y - say.h / 2)
+      sheet(pen, say.x, say.y, say.w, say.h, 13, rgb(NAVY))
+      pen.fillStyle = rgb(NAVY)
       pen.beginPath()
-      pen.moveTo(gx, gy)
-      pen.lineTo(gx + 54, gy)
-      pen.stroke()
-      const bars = [
-        [28 * r1, CORAL],
-        [13 * r1, BLUE],
-        [32 * r2, SAGE],
-      ]
-      bars.forEach(([bh, col], bi) => {
-        pen.fillStyle = rgba(col, 0.9)
-        pen.fillRect(gx + 5 + bi * 17, gy - bh, 11, bh)
+      pen.moveTo(say.x + 3, say.y + say.h / 2 - 9)
+      pen.lineTo(say.x - 9, say.y + say.h / 2 - 1)
+      pen.lineTo(say.x + 3, say.y + say.h / 2 + 7)
+      pen.fill()
+      const words = n
+        ? ['“발현 평균을 내고 세포를 분류해서', '보고서로 써 줘”']
+        : ['“발현 평균을 내고', '세포를 분류해서', '보고서로 써 줘”']
+      const total = words.join('').length
+      let left = Math.ceil(total * clamp((time - T3.say - 0.3) / 1))
+      words.forEach((w, i) => {
+        text(pen, say.x + 14, say.y + say.h / 2 + (i - (words.length - 1) / 2) * 19.5, w.slice(0, Math.max(0, left)), { size: 12.5, weight: 600, color: WHITE })
+        left -= w.length
       })
       pen.restore()
     }
 
-    // 가운데 AI 에이전트 로봇
-    const busy = Math.max(lit(time, 18.6, 21.0), lit(time, 23.3, 25.0), lit(time, 26.8, 28.4))
-    robot(pen, agent[0], agent[1], sc, time, busy, view, phase(time, 17.6, 18.4))
+    // AI 에이전트
+    const bob = 1.6 * Math.sin(1.7 * time)
+    const hands = [-1, 1].map((k) => [bot.x + k * bot.w * (n ? 0.49 : 0.44), bot.y + bh * 0.42 + bob])
+    const lapIn = n ? [104, lap.y + 1] : [lap.x + lap.w - 2, lap.y + 26]
+    const monIn = n ? [246, mon.y + 1] : [mon.x + 2, mon.y + 26]
+    const callA = phase(time, T3.code - 0.5, T3.code)
+    const callB = phase(time, T3.net - 0.5, T3.net)
+    shade(pen, bot.x, bot.y + bh / 2 + 5, bot.w * 0.2, 4.5, 0.2)
+    pen.fillStyle = rgb(NAVY)
+    pen.beginPath()
+    pen.ellipse(bot.x, bot.y + bh / 2 + bob - 1, bot.w * 0.155, bot.w * 0.034, 0, 0, 2 * Math.PI)
+    pen.fill()
+    art(pen, 'agent', bot.x, bot.y + bob, bot.w)
+    if (!n) text(pen, bot.x + bot.w * 0.29, bot.y - bh * 0.3, 'AI 에이전트', { size: 12.5, weight: 600 })
+    else text(pen, bot.x + bot.w * 0.27, bot.y - bh * 0.4, 'AI 에이전트', { size: 12, weight: 600 })
+
+    // 왼쪽 도구: 1.0 코드
+    const foot = n ? 4 : 9
+    sheet(pen, lap.x, lap.y, lap.w, lap.h, 9, rgb(NAVY2))
+    round(pen, lap.x + 5, lap.y + 5, lap.w - 10, lap.h - 9, 5, rgb(NAVY))
+    pen.fillStyle = rgb(tint(NAVY2, WHITE, 0.55))
+    pen.beginPath()
+    pen.moveTo(lap.x + 3, lap.y + lap.h)
+    pen.lineTo(lap.x + lap.w - 3, lap.y + lap.h)
+    pen.lineTo(lap.x + lap.w + foot, desk)
+    pen.lineTo(lap.x - foot, desk)
+    pen.fill()
+    round(pen, lap.x - foot, desk - 4, lap.w + 2 * foot, 4, [0, 0, 3, 3], rgb(tint(NAVY2, WHITE, 0.3)))
+    const src = n
+      ? [['up = df[val > 2.0]', PALE], ['low = df[val <= 2.0]', PALE], ['mean(up)   # 2.9', [255, 176, 154]], ['mean(low)  # 1.1', [168, 200, 246]]]
+      : [['df = read("expr.csv")', PALE], ['up = df[val > 2.0]', PALE], ['low = df[val <= 2.0]', PALE], ['mean(up)   # 2.9', [255, 176, 154]], ['mean(low)  # 1.1', [168, 200, 246]]]
+    const lh = (lap.h - 14) / src.length
+    src.forEach(([line, color], i) => {
+      const from = T3.code + 0.2 + i * 0.36
+      const shown = line.slice(0, Math.ceil(line.length * clamp((time - from) / 0.34)))
+      const y = lap.y + 7 + lh * (i + 0.5)
+      if (time > from && time < from + 0.36) round(pen, lap.x + 8, y - lh / 2 + 1.5, lap.w - 16, lh - 3, 4, rgb(AMBER, 0.3))
+      text(pen, lap.x + (n ? 9 : 13), y, shown, { size: n ? 11 : 11.5, font: MONO, color, weight: i >= src.length - 2 ? 600 : 400 })
+    })
+
+    // 오른쪽 도구: 2.0 신경망
+    pen.fillStyle = rgb(tint(NAVY2, WHITE, 0.3))
+    pen.beginPath()
+    pen.moveTo(mon.x + mon.w / 2 - 14, mon.y + mon.h - 2)
+    pen.lineTo(mon.x + mon.w / 2 + 14, mon.y + mon.h - 2)
+    pen.lineTo(mon.x + mon.w / 2 + 19, desk)
+    pen.lineTo(mon.x + mon.w / 2 - 19, desk)
+    pen.fill()
+    round(pen, mon.x + mon.w / 2 - 38, desk - 5, 76, 5, [3, 3, 0, 0], rgb(NAVY2))
+    sheet(pen, mon.x, mon.y, mon.w, mon.h, 9, rgb(NAVY2))
+    round(pen, mon.x + 5, mon.y + 5, mon.w - 10, mon.h - 10, 5, '#f3f8fb')
+    const step = 0.44
+    const k = Math.floor((time - T3.net - 0.2) / step)
+    const cur = k >= 0 && k < 5 ? CELLS[k] : null
+    network(pen, mini, n ? 5 : 6.5, { wave: cur ? mix(-0.4, 2.3, ((time - T3.net - 0.2) % step) / step) : -9, target: cur ? cur.kind : -1 })
+    CELLS.forEach((c, i) => {
+      const y = mon.y + 9 + ((mon.h - 18) * (i + 0.5)) / 5
+      if (cur === c) halo(pen, mon.x + mon.w * 0.16, y, 16, AMBER, 0.9)
+      art(pen, ART[c.kind], mon.x + mon.w * 0.16, y, (n ? 16 : 21) * (c.kind === 2 ? 0.85 : 1), { turn: c.kind === 1 ? 0 : c.turn })
+    })
+    const label = (x, y, str, hue) => {
+      pen.font = `600 12px ${P.font}`
+      text(pen, x, y, str, { size: 12, weight: 600, align: 'center', color: hue })
+    }
+    label(lap.x + lap.w / 2 - (n ? 34 : 0), lap.y - 12, '1.0 코드', ERA[0])
+    label(mon.x + mon.w / 2 + (n ? 34 : 0), mon.y - 12, '2.0 신경망', ERA[1])
+
+    // 호출
+    comet(pen, [say.x + say.w - 4, say.y + say.h / 2], [bot.x - bot.w * 0.17, bot.y - bh * 0.18], n ? 6 : -14, clamp((time - T3.hear) / 0.6))
+    const bend = n ? 4 : 10
+    thread(pen, hands[0], lapIn, bend, AMBER, 0.9 * callA, 2.4)
+    thread(pen, hands[1], monIn, bend, AMBER, 0.9 * callB, 2.4)
+    comet(pen, hands[0], lapIn, bend, clamp((time - T3.code + 0.5) / 0.6))
+    comet(pen, hands[1], monIn, bend, clamp((time - T3.net + 0.5) / 0.6))
+
+    // 보고서
+    pen.save()
+    pen.translate(r.x + r.w / 2, r.y + r.h / 2)
+    pen.rotate(-0.028)
+    round(pen, -r.w / 2 + 2, -r.h / 2 + 2, r.w, r.h, 8, rgb(tint(MINT, TEAL, 0.12)))
+    pen.restore()
+    sheet(pen, r.x, r.y, r.w, r.h, 8)
+    const pad = n ? 18 : 14
+    const lx = r.x + pad
+    const rx = r.x + r.w - pad
+    text(pen, lx, r.y + (n ? 21 : 17), '분석 보고서', { size: n ? 14 : 13.5, weight: 600 })
+    text(pen, rx, r.y + (n ? 21 : 17), 'report.md', { size: 11, font: MONO, color: SOFT, align: 'right' })
+    round(pen, lx, r.y + (n ? 36 : 29), r.w - 2 * pad, 1.4, 0.7, rgb(PALE))
+
+    const a = phase(time, T3.codeOut + 0.7, T3.codeOut + 1.3)
+    const b = phase(time, T3.netOut + 0.7, T3.netOut + 1.3)
+    const y1 = r.y + (n ? 58 : 45)
+    const gap = n ? 23 : 19
+    const bx = lx + (n ? 116 : 92)
+    const unit = (rx - bx - 30) / 3
+    ;[['기준 초과 평균', 2.9, [218, 104, 80]], ['기준 이하 평균', 1.1, BLUE]].forEach(([name, val, hue], i) => {
+      const y = y1 + i * gap
+      text(pen, lx, y, name, { size: n ? 12.5 : 11.5, color: INK, alpha: 0.3 + 0.7 * a })
+      round(pen, bx, y - 5, 3 * unit, 10, 5, rgb(PALE, 0.45))
+      if (a > 0.02) round(pen, bx, y - 5, Math.max(10, val * unit * a), 10, 5, rgb(hue))
+      text(pen, rx, y, val.toFixed(1), { size: 12, weight: 600, align: 'right', color: hue, alpha: a })
+    })
+    const y2 = r.y + (n ? 128 : 98)
+    const names = ['생존', '분열', '사멸']
+    const nums = [2, 2, 1]
+    const full = r.w - 2 * pad
+    const cw = full / 3
+    const edge = (i) => lx + cw * i
+    const cellAt = (i) => [edge(i) + (n ? 25 : 15), y2]
+    names.forEach((name, i) => {
+      const [x, y] = cellAt(i)
+      round(pen, edge(i) + 2, y - (n ? 21 : 16), cw - 4, n ? 42 : 32, 8, rgb(tint(STATE[i], WHITE, 0.86), 0.5 + 0.5 * b))
+      art(pen, ART[i], x, y, (n ? 28 : 19) * (i === 2 ? 0.9 : 1), { alpha: b })
+      text(pen, x + (n ? 19 : 12), y, `${name} ${nums[i]}`, { size: n ? 12.5 : 12, weight: 600, color: STATE[i], alpha: b })
+    })
+    const y3 = r.y + r.h - (n ? 24 : 20)
+    check(pen, lx + 8, y3, 7.5 * keep)
+    text(pen, lx + 21, y3, '원본 파일은 그대로 보존', { size: n ? 12.5 : 12, weight: 600, color: TEAL, alpha: keep })
+
+    // 결과가 보고서로 간다
+    const fa = phase(time, T3.codeOut, T3.codeOut + 0.8)
+    if (fa > 0 && fa < 1) {
+      const from = [lap.x + lap.w * 0.55, lap.y + lap.h * 0.82]
+      pill(pen, ...arc(from, [bx + 30, y1], n ? 10 : 30, fa), '2.9', [218, 104, 80], { font: MONO, size: 12 })
+      pill(pen, ...arc([from[0], from[1] + (n ? 0 : 6)], [bx + 14, y1 + gap], n ? 20 : 46, phase(fa, 0.12, 1)), '1.1', BLUE, { font: MONO, size: 12 })
+    }
+    const fb = phase(time, T3.netOut, T3.netOut + 0.8)
+    if (fb > 0 && fb < 1) for (let i = 0; i < 3; i++) art(pen, ART[i], ...arc(mini[2][i], cellAt(i), n ? 10 : 74, fb), n ? 26 : 24)
   }
 
-  function paint(pen, time, view) {
-    const { W, H } = P
-    pen.globalAlpha = 1
-    pen.globalCompositeOperation = 'source-over'
-    pen.fillStyle = '#e9eeee'
-    pen.fillRect(0, 0, W, H)
+  function check(pen, x, y, r) {
+    if (r <= 0.3) return
+    disc(pen, x, y, r + 1.4, '#fff')
+    disc(pen, x, y, r, rgb(TEAL))
+    pen.strokeStyle = '#fff'
+    pen.lineWidth = r * 0.27
+    pen.lineCap = pen.lineJoin = 'round'
+    pen.beginPath()
+    pen.moveTo(x - r * 0.42, y + r * 0.02)
+    pen.lineTo(x - r * 0.1, y + r * 0.34)
+    pen.lineTo(x + r * 0.45, y - r * 0.32)
+    pen.stroke()
+  }
 
-    drawEra1(pen, time, view)
-    drawEra2(pen, time, view)
-    drawEra3(pen, time, view)
+  function paint(pen, time) {
+    pen.globalAlpha = 1
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, P.W, P.H)
+    tabs(pen, time)
+    const a = [
+      1 - phase(time, CUT1 - 0.35, CUT1),
+      phase(time, CUT1, CUT1 + 0.4) * (1 - phase(time, CUT2 - 0.35, CUT2)),
+      phase(time, CUT2, CUT2 + 0.4),
+    ]
+    const blend = phase(time, CUT1 - 0.3, CUT1 + 0.3)
+    const blend2 = phase(time, CUT2 - 0.3, CUT2 + 0.3)
+    pen.save()
+    stage(pen, [1 - blend, blend * (1 - blend2), blend2])
+    ;[era1, era2, era3].forEach((draw, i) => {
+      if (a[i] <= 0.004) return
+      pen.save()
+      pen.globalAlpha = a[i]
+      const gone = time > [CUT1, CUT2, 99][i] - 0.4
+      pen.translate((gone ? -16 : 16) * (1 - a[i]) * (i === 0 && !gone ? 0 : 1), 0)
+      draw(pen, time)
+      pen.restore()
+    })
+    pen.restore()
+    const [x, y, w, h] = P.stage
+    pen.strokeStyle = '#d4dfe1'
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.stroke()
   }
 
   conceptAnimation({
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 656] : [722, 476]),
-    setup(view) {
-      setup(view)
-    },
+    size: ({ narrow }) => (narrow ? [350, 604] : [722, 458]),
+    setup,
     paint,
-    caption(time, { L }) {
-      if (time < 9.0) return L('소프트웨어 1.0에서는 사람이 코드 줄에 조건을 직접 적는다. 유전자 발현 표의 각 행이 기준값을 통과하며 위아래로 나뉜다.', 'In Software 1.0, a human writes explicit rules in code. Each gene expression row passes the threshold check and sorts into upper and lower groups.')
-      if (time < 17.8) return L('소프트웨어 2.0에서는 신경망 층이 수많은 세포 사진으로 가중치를 익힌다. 현미경 세포 이미지가 층을 지나며 생존, 분열, 사멸 상태로 분류된다.', 'In Software 2.0, neural network layers learn weights from many cell images. Microscopy images pass through the layers to classify live, dividing, and dying states.')
-      if (time < 24.2) return L('소프트웨어 3.0에서는 일상 언어 요청을 받은 AI 에이전트가 필요한 도구를 차례로 부른다. 먼저 파이썬 코드 편집기에서 발현 표의 평균을 계산한다.', 'In Software 3.0, an AI agent takes a natural-language request and calls tools in sequence. First, it runs Python code to compute averages from the expression table.')
-      return L('이어 신경망 모델로 세포 상태를 분류하고 두 결과를 분석 보고서 문서로 정리한다. 세 방식의 소프트웨어가 한 생명과학 작업 흐름에서 함께 작동한다.', 'Next, it calls the neural network to classify cells and compiles both results into a report document. All three paradigms work together in one life-science workflow.')
+    caption(time) {
+      if (time < CUT1) return '소프트웨어 1.0에서는 사람이 코드에 조건을 직접 적습니다. 유전자 발현 표의 각 행을 기준값과 비교해 위아래로 나눕니다.'
+      if (time < CUT2) return '소프트웨어 2.0에서는 신경망이 많은 세포 사진으로 가중치를 익힙니다. 새로 찍은 세포 사진이 층을 지나며 생존, 분열, 사멸 상태로 분류됩니다.'
+      if (time < T3.net - 0.5) return '소프트웨어 3.0에서는 일상 언어로 요청을 받은 AI 에이전트가 필요한 도구를 차례로 부릅니다. 먼저 파이썬 코드로 발현 표의 평균을 계산합니다.'
+      return '이어 신경망으로 세포 상태를 분류하고 두 결과를 보고서로 정리합니다. 세 방식의 소프트웨어가 한 작업 안에서 함께 쓰입니다.'
     },
-    alt: ({ L }) =>
-      L(
-        '소프트웨어 1.0에서는 유전자 발현 CSV 행들이 파이썬 if 조건문을 통과해 위아래로 나뉜다. 소프트웨어 2.0에서는 현미경 세포 이미지가 신경망 층을 지나 생존, 분열, 사멸 상태로 분류된다. 소프트웨어 3.0에서는 가운데 AI 에이전트가 자연어 요청을 받아 왼쪽 코드 편집기와 오른쪽 신경망을 차례로 호출해 분석 보고서 문서를 완성한다.',
-        'In Software 1.0, gene expression CSV rows pass through a Python if rule and split into two buckets. In Software 2.0, microscopy cell images pass through neural network layers into live, dividing, and dying classes. In Software 3.0, a central AI agent receives a natural-language request and calls both the code editor and the neural network to compile an analysis report.'
-      ),
+    alt: () =>
+      '소프트웨어 1.0에서는 연구자가 코드에 적은 기준값 2.0에 따라 유전자 6개가 기준선 위아래로 나뉩니다. 소프트웨어 2.0에서는 현미경으로 찍은 세포 사진 5장이 신경망을 지나 생존 2장, 분열 2장, 사멸 1장으로 분류됩니다. 소프트웨어 3.0에서는 AI 에이전트가 말로 받은 요청에 따라 코드와 신경망을 차례로 불러 보고서를 완성합니다.',
   })
 })()
 </script>
