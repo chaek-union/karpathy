@@ -31,11 +31,11 @@
 
 ## 관찰의 상관관계와 개입의 인과관계
 
-단일세포 발현 행렬을 살펴보면 유전자 A와 유전자 B가 함께 많이 발현되는 세포를 쉽게 찾을 수 있습니다. 두 유전자가 함께 발현되는 현상을 동시 발현(`co-expression`)이라고 부릅니다. 하지만 관찰 표만으로는 A가 B의 발현을 높였는지, B가 A를 높였는지, 아니면 배양 온도 같은 제3의 요인이 두 유전자를 한꺼번에 끌어올렸는지 알 수 없습니다. 두 현상 뒤에 숨어 거짓 인과를 만드는 제3의 요인이 교란변수(confounder)입니다. 이를 구별하려면 다른 조건을 가능한 한 같게 유지하면서 유전자 A의 기능을 직접 억제한 세포와 억제하지 않은 세포를 비교해야 합니다. 이처럼 세포 안의 특정 요소를 직접 바꾸어 반응을 확인하는 절차가 개입 실험(perturbation)입니다. 유전자의 기능을 완전히 없애는 녹아웃(knockout)과 발현량을 낮추는 녹다운(knockdown)은 서로 다른 개입이며 약물을 처리해 세포 반응을 관찰하는 방법도 있습니다 ([Tejada-Lapuerta et al. 2025](https://doi.org/10.1038/s41588-025-02124-2)). 생물학 AI는 이미 관찰된 발현 양상을 분류하는 수준을 넘어 이러한 개입 이후에 일어날 세포 변화까지 예측해야 합니다. 아래 애니메이션은 평균 분해와 열 순서 성질, 배양 온도 교란 대 CRISPR 직접 개입, 그리고 날짜 균형 설계의 차이를 차례로 보여 줍니다.
+단일세포 발현 행렬을 살펴보면 유전자 A와 유전자 B가 함께 많이 발현되는 세포를 쉽게 찾을 수 있습니다. 두 유전자가 함께 발현되는 현상을 동시 발현(`co-expression`)이라고 부릅니다. 하지만 관찰 표만으로는 A가 B의 발현을 높였는지, B가 A를 높였는지, 아니면 배양 온도 같은 제3의 요인이 두 유전자를 한꺼번에 끌어올렸는지 알 수 없습니다. 두 현상 뒤에 숨어 거짓 인과를 만드는 제3의 요인이 교란변수(confounder)입니다. 이를 구별하려면 다른 조건을 가능한 한 같게 유지하면서 유전자 A의 기능을 직접 억제한 세포와 억제하지 않은 세포를 비교해야 합니다. 이처럼 세포 안의 특정 요소를 직접 바꾸어 반응을 확인하는 절차가 개입 실험(perturbation)입니다. 유전자의 기능을 완전히 없애는 녹아웃(knockout)과 발현량을 낮추는 녹다운(knockdown)은 서로 다른 개입이며 약물을 처리해 세포 반응을 관찰하는 방법도 있습니다 ([Tejada-Lapuerta et al. 2025](https://doi.org/10.1038/s41588-025-02124-2)). 생물학 AI는 이미 관찰된 발현 양상을 분류하는 수준을 넘어 이러한 개입 이후에 일어날 세포 변화까지 예측해야 합니다. 아래 애니메이션은 3차원 회전으로 드러나는 배양 온도 교란, CRISPR 유전자 A 직접 차단 개입 분기, 그리고 불균형 대 균형 날짜 배치 설계의 차이를 차례로 보여 줍니다.
 
-<iframe src="../assets/animations/ch03-correlation-vs-intervention.html?v=2" title="단일세포 발현 행렬, 관찰 상관 대 CRISPR 개입, 그리고 날짜 균형 배치 설계" loading="lazy" style="display:block;width:100%;height:560px;margin:1.5em 0 1em;border:0">
+<iframe src="../assets/animations/ch03-correlation-vs-intervention.html?v=3" title="배양 온도 교란의 3차원 폭로, CRISPR 유전자 A 직접 차단 개입 분기, 그리고 날짜 균형 배치 설계" loading="lazy" style="display:block;width:100%;height:591px;margin:1.5em 0 1em;border:0">
 
-![단일세포 발현 행렬, 관찰 상관 대 CRISPR 개입, 그리고 날짜 균형 배치 설계](../assets/animations/ch03-correlation-vs-intervention.png)
+![배양 온도 교란의 3차원 폭로, CRISPR 유전자 A 직접 차단 개입 분기, 그리고 날짜 균형 배치 설계](../assets/animations/ch03-correlation-vs-intervention.png)
 
 </iframe>
 
