@@ -6,372 +6,159 @@
 <title>체외(Ex-Vivo) CAR-T 다주 제조 공정 대 체내(In-Vivo) CAR-T 직접 전달</title>
 </head>
 <body>
-<noscript><img src="ch24-exvivo-vs-invivo-cart.png" alt="상단의 체외(Ex-Vivo) 자가 CAR-T가 채혈, 외부 GMP 배양, 림프구 고갈, 재주입까지 수 주가 걸리는 다단계 공정과, 하단의 체내(In-Vivo) CAR-T가 전용 전달체 직접 주사로 환자 몸속 T세포에 CAR 유전자를 전달하는 차세대 전략의 비교" style="width:100%"></noscript>
+<noscript><img src="ch24-exvivo-vs-invivo-cart.png" alt="상단의 체외 자가 CAR-T가 환자 채혈 뒤 외부 유리 바이오리액터에서 3~6주 배양되는 동안 환자 몸속 3차원 종양 군집이 14개에서 44개로 불어나는 병목과, 하단의 체내 CAR-T가 기성품 3차원 표적 전달체 28개를 혈류에 직접 주사해 순환 T세포 9개를 현장에서 CAR-T로 전환하고 초기 종양 군집을 즉시 포위해 축소시키는 입체 대비" style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="solid.js"></script>
 <script>
 /*
- * 24장. 체외(Ex-Vivo) 자가 CAR-T 다주 제조 공정 대 체내(In-Vivo) CAR-T 직접 전달 비교.
+ * 24장. 체외(Ex-Vivo) 자가 CAR-T 다주 제조 공정 대 체내(In-Vivo) CAR-T 직접 전달의 3차원 입체 대비.
  *
- * 상단: Ex-Vivo CAR-T — 환자 채혈 -> 외부 GMP 시설 운송 -> 유전자 도입 및 수 주 배양 ->
- *       환자 림프구 고갈 전처치 -> 재주입 -> 종양 표적 공격 (고비용, 환자별 1대1 제조, 수 주 대기).
- * 하단: In-Vivo CAR-T — 표적 지질나노입자(tLNP) 또는 표적 벡터에 CAR 설계도를 담아 직접 주사 ->
- *       환자 혈류 속 T세포에 직접 결합·발현 -> 체내에서 즉시 종양 공격 (기성품 주사, 단 표적 정밀도·간 축적·안전성 검증 진행 중).
+ * 상단: 환자 혈관에서 채혈한 T세포 6개가 중앙 3D 유리 바이오리액터(외부 GMP 배양조)에서 3~6주 배양되어
+ *       18개로 증식하는 동안, 우측 환자 몸속 3D 종양 군집은 14개에서 44개 암세포 구로 크게 불어난다.
+ * 하단: 같은 14개 크기 종양을 둔 환자 혈관에 황금빛 3D 표적 전달체(tLNP) 28개가 직접 쏟아져
+ *       혈류 속 T세포 9개에 도킹하고, 외부 배양 없이 현장에서 CAR 수용체를 발현한 뒤 종양을 즉시 포위 축소한다.
+ * 계산과 입체 렌더링은 C++(ch24-exvivo-vs-invivo-cart.wasm)가 수행하고 이 파일은 글자를 얹는다.
+ * 시각(초)과 글자 자리(at)는 joonan30/chaek:karpathy/part6/chapter24/ch24-exvivo-vs-invivo-cart-cpp/와 같다.
  */
 (() => {
-  const { clamp, mix, phase, flash } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const DEEP = [214, 150, 20]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const GREEN = [58, 142, 128]
-  const PURPLE = [150, 112, 168]
-  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const END = 32.0
 
-  const END = 28
-  let P
+  function words(pen, time, view, k, at, P) {
+    const { narrow, W } = P
+    const { C, say } = k
+    const head = { size: narrow ? 11.5 : 13, weight: 700 }
+    const small = { size: narrow ? 10 : 11, weight: 600 }
+    const sub = { size: 9.5, weight: 600 }
+    const muted = { size: narrow ? 10 : 11, weight: 500, color: C.MUTED }
 
-  function setup(view) {
-    const { narrow } = view
-    const W = narrow ? 350 : 722
-    const H = narrow ? 656 : 476
-    if (!narrow) {
-      P = {
-        W, H, narrow, font: view.font,
-        topBox: [16, 14, 690, 192],
-        botBox: [16, 216, 690, 196],
-        bar: [16, 424, 690, 40],
-      }
-    } else {
-      P = {
-        W, H, narrow, font: view.font,
-        topBox: [12, 10, 326, 290],
-        botBox: [12, 308, 326, 286],
-        bar: [12, 602, 326, 44],
-      }
-    }
-  }
+    const pGrow = at[0]
+    const pTopAtk = at[1]
+    const pInject = at[2]
+    const pDock = at[3]
+    const pShrink = at[4]
+    const weeks = Math.max(1, Math.min(6, Math.round(1 + pGrow * 5)))
 
-  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
-    if (alpha <= 0) return
-    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
-    pen.textAlign = align
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
-  }
-
-  function panel(pen, [x, y, w, h], tint) {
-    pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.15)'
-    pen.shadowBlur = 9
-    pen.shadowOffsetY = 2.5
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, 11)
-    pen.fill()
-    pen.restore()
-    pen.strokeStyle = rgba(tint, 0.42)
-    pen.lineWidth = 1.2
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, 11)
-    pen.stroke()
-    pen.fillStyle = rgba(tint, 0.85)
-    pen.beginPath()
-    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
-    pen.fill()
-  }
-
-  function drawTcell(pen, cx, cy, r, hasCar, col) {
-    pen.fillStyle = rgba(col, 0.22)
-    pen.strokeStyle = rgba(col, 0.9)
-    pen.lineWidth = 1.5
-    pen.beginPath()
-    pen.arc(cx, cy, r, 0, Math.PI * 2)
-    pen.fill()
-    pen.stroke()
-    // Nucleus
-    pen.fillStyle = rgba(col, 0.4)
-    pen.beginPath()
-    pen.arc(cx - 2, cy + 1, r * 0.45, 0, Math.PI * 2)
-    pen.fill()
-    if (hasCar) {
-      // Y-shaped CAR receptors on rim
-      const angles = [-0.5, 0.5, Math.PI - 0.5, Math.PI + 0.5]
-      pen.strokeStyle = rgba(TEAL, 0.98)
-      pen.lineWidth = 1.8
-      angles.forEach((ang) => {
-        const sx = cx + Math.cos(ang) * r
-        const sy = cy + Math.sin(ang) * r
-        const mx = cx + Math.cos(ang) * (r + 6)
-        const my = cy + Math.sin(ang) * (r + 6)
-        pen.beginPath()
-        pen.moveTo(sx, sy)
-        pen.lineTo(mx, my)
-        pen.moveTo(mx, my)
-        pen.lineTo(mx + Math.cos(ang - 0.5) * 4, my + Math.sin(ang - 0.5) * 4)
-        pen.moveTo(mx, my)
-        pen.lineTo(mx + Math.cos(ang + 0.5) * 4, my + Math.sin(ang + 0.5) * 4)
-        pen.stroke()
-      })
-    }
-  }
-
-  function drawLnp(pen, cx, cy, r) {
-    // Lipid nanoparticle shell + mRNA wave inside + surface targeting ligands
-    pen.fillStyle = rgba(MARK, 0.45)
-    pen.strokeStyle = rgba(DEEP, 0.95)
-    pen.lineWidth = 1.6
-    pen.beginPath()
-    pen.arc(cx, cy, r, 0, Math.PI * 2)
-    pen.fill()
-    pen.stroke()
-    // mRNA squiggle
-    pen.strokeStyle = rgba(PURPLE, 0.95)
-    pen.lineWidth = 1.5
-    pen.beginPath()
-    pen.moveTo(cx - r * 0.5, cy)
-    pen.quadraticCurveTo(cx - r * 0.2, cy - 5, cx, cy)
-    pen.quadraticCurveTo(cx + r * 0.2, cy + 5, cx + r * 0.5, cy)
-    pen.stroke()
-  }
-
-  function drawTumor(pen, cx, cy, r, hitProgress) {
-    const col = hitProgress > 0.4 ? [155, 165, 166] : CORAL
-    pen.fillStyle = rgba(col, 0.24)
-    pen.strokeStyle = rgba(col, 0.88)
-    pen.lineWidth = 1.5
-    if (hitProgress > 0.5) pen.setLineDash([3, 3])
-    pen.beginPath()
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2
-      const rr = r * (i % 2 === 0 ? 1.05 : 0.86)
-      const px = cx + Math.cos(a) * rr
-      const py = cy + Math.sin(a) * rr
-      if (i === 0) pen.moveTo(px, py)
-      else pen.lineTo(px, py)
-    }
-    pen.closePath()
-    pen.fill()
-    pen.stroke()
-    pen.setLineDash([])
-  }
-
-  function stepCard(pen, x, y, w, h, title, sub, tint, active, alpha) {
-    if (alpha <= 0) return
-    pen.save()
-    pen.globalAlpha *= alpha
-    pen.fillStyle = active ? rgba(MARK, 0.26) : rgba(tint, 0.08)
-    pen.strokeStyle = active ? rgba(DEEP, 0.95) : rgba(tint, 0.65)
-    pen.lineWidth = active ? 1.8 : 1.1
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, 8)
-    pen.fill()
-    pen.stroke()
-    txt(pen, x + w / 2, y + 18, title, 1, { size: 11, weight: 600, align: 'center', color: tint })
-    txt(pen, x + w / 2, y + h - 10, sub, 0.9, { size: 11, align: 'center', color: INK })
-    pen.restore()
-  }
-
-  function paintExVivo(pen, time, view) {
-    const [x, y, w, h] = P.topBox
-    panel(pen, P.topBox, CORAL)
-    txt(pen, x + 16, y + 23, view.L('1. 기존 체외(Ex-Vivo) 자가 CAR-T: 환자별 외부 GMP 다주 제조', '1. Conventional Ex-Vivo autologous CAR-T: multi-week external manufacturing'), 1, { size: P.narrow ? 11 : 13, weight: 600, color: CORAL })
-
-    const steps = [
-      { t: 0.5, title: view.L('1) 환자 채혈', '1) Leukapheresis'), sub: view.L('T세포 분리', 'Collect T cells') },
-      { t: 3.0, title: view.L('2) 외부 GMP 이송', '2) External GMP'), sub: view.L('유전자 도입', 'Viral edit') },
-      { t: 5.5, title: view.L('3) 수 주 배양과 QC', '3) Weeks growth'), sub: view.L('증식과 검사', 'Expand & QC') },
-      { t: 8.5, title: view.L('4) 림프구 고갈', '4) Conditioning'), sub: view.L('전처치 후 재주입', 'Chemo & infuse') },
-      { t: 11.2, title: view.L('5) 종양 공격', '5) Tumor lysis'), sub: view.L('표적 세포 파괴', 'Target attack') },
-    ]
-
-    if (!P.narrow) {
-      const cw = 118
-      const ch = 104
-      const gap = 16
-      const startX = x + (w - (cw * 5 + gap * 4)) / 2
-      const cy = y + 42
-
-      steps.forEach((st, i) => {
-        const a = clamp((time - st.t) / 0.7, 0.25, 1)
-        const act = time >= st.t && time < (steps[i + 1] ? steps[i + 1].t : 14.0)
-        const sx = startX + i * (cw + gap)
-        stepCard(pen, sx, cy, cw, ch, st.title, st.sub, i === 4 ? GREEN : CORAL, act, a)
-        // Mini icon in center of card
-        const icX = sx + cw / 2
-        const icY = cy + 54
-        if (i === 0) drawTcell(pen, icX, icY, 13, false, BLUE)
-        if (i === 1) {
-          drawTcell(pen, icX - 10, icY, 11, true, BLUE)
-          txt(pen, icX + 18, icY + 4, '+CAR', a, { size: 11, weight: 600, align: 'center', color: TEAL })
-        }
-        if (i === 2) {
-          drawTcell(pen, icX - 16, icY - 4, 9, true, TEAL)
-          drawTcell(pen, icX + 12, icY - 6, 9, true, TEAL)
-          drawTcell(pen, icX - 2, icY + 11, 9, true, TEAL)
-        }
-        if (i === 3) {
-          txt(pen, icX, icY + 4, view.L('3~6주 대기', '3-6 wks wait'), a, { size: 11, weight: 600, align: 'center', color: CORAL })
-        }
-        if (i === 4) {
-          drawTcell(pen, icX - 16, icY, 10, true, TEAL)
-          drawTumor(pen, icX + 16, icY, 13, phase(time, 11.5, 13.5))
-        }
-        if (i < 4) {
-          txt(pen, sx + cw + gap / 2, cy + ch / 2 + 4, '→', a, { size: 13, weight: 600, align: 'center', color: INK })
-        }
-      })
-
-      // Bottleneck footer
-      const fy = y + h - 34
-      pen.fillStyle = rgba(CORAL, 0.09)
-      pen.beginPath()
-      pen.roundRect(x + 18, fy - 4, w - 36, 28, 7)
-      pen.fill()
-      txt(pen, x + w / 2, fy + 14, view.L('환자마다 1대1 맞춤 배양이 필요해 제조 기간 수 주, 고비용, 림프구 고갈 전처치 부담이 크다', 'Patient-by-patient manufacturing brings weeks of delay, high cost, and lymphodepletion burden'), 1, { size: 11, weight: 600, align: 'center', color: CORAL })
-    } else {
-      // Narrow stacked 5 rows
-      steps.forEach((st, i) => {
-        const a = clamp((time - st.t) / 0.7, 0.3, 1)
-        const act = time >= st.t && time < (steps[i + 1] ? steps[i + 1].t : 14.0)
-        const ry = y + 36 + i * 44
-        pen.save()
-        pen.globalAlpha *= a
-        pen.fillStyle = act ? rgba(MARK, 0.3) : rgba(CORAL, 0.08)
-        pen.strokeStyle = act ? rgba(DEEP, 0.95) : rgba(CORAL, 0.65)
-        pen.lineWidth = act ? 1.6 : 1
-        pen.beginPath()
-        pen.roundRect(x + 14, ry, w - 28, 36, 7)
-        pen.fill()
-        pen.stroke()
-        txt(pen, x + 24, ry + 22, `${st.title}: ${st.sub}`, 1, { size: 11, weight: 600, color: INK })
-        pen.restore()
-      })
-      txt(pen, x + w / 2, y + h - 12, view.L('환자별 1대1 제조, 수 주 대기, 고비용', 'Custom per patient, weeks wait, high cost'), 1, { size: 11, weight: 600, align: 'center', color: CORAL })
-    }
-  }
-
-  function paintInVivo(pen, time, view) {
-    const [x, y, w, h] = P.botBox
-    panel(pen, P.botBox, GREEN)
-    txt(
-      pen,
-      x + 16,
-      y + 23,
-      P.narrow
-        ? view.L('2. 체내(In-Vivo) CAR-T 직접 전달 (임상 중)', '2. In-Vivo CAR-T delivery (in trials)')
-        : view.L('2. 차세대 체내(In-Vivo) CAR-T: 표적 전달체 직접 주사 (임상 검증 진행 중)', '2. Next-gen In-Vivo CAR-T: targeted delivery inside the body (in clinical testing)'),
+    // 1. 상단 무대: 체외 자가 CAR-T
+    say('체외(Ex-Vivo) 자가 CAR-T: 외부 GMP 다주 배양', narrow ? 10 : 14, narrow ? 22 : 24, 1, { ...head, color: C.RISK })
+    say(
+      pTopAtk > 0.3
+        ? '재주입 지연 (대기 중 종양 비대)'
+        : pGrow > 0.05
+          ? `외부 배양 ${weeks}주 경과 (환자별 1대1 제조)`
+          : '환자 채혈 후 외부 공장으로 T세포 이송',
+      narrow ? W - 10 : 706,
+      narrow ? 35 : 24,
       1,
-      { size: P.narrow ? 11 : 13, weight: 600, color: GREEN }
+      { size: narrow ? 10 : 11.5, weight: 600, align: 'right', color: pGrow > 0.35 ? C.RISK : C.MUTED }
     )
 
-    const aIn = clamp((time - 14.0) / 0.8, 0.25, 1)
-    const uDeliver = phase(time, 15.0, 20.5)
-    const uExpress = phase(time, 20.0, 23.0)
-    const uAttack = phase(time, 23.0, 26.5)
+    if (pGrow > 0.05 && pTopAtk < 0.8) {
+      say(`외부 배양 ${weeks}주`, at[26], at[27], 1, { size: narrow ? 10 : 11, weight: 700, align: 'center', color: C.HUMAN, halo: 4 })
+    }
 
-    if (!P.narrow) {
-      const cy = y + 42
-      const ch = 104
-      // 3 wide stages across 654px
-      const stW = 198
-      const gap = 26
-      const sx0 = x + (w - (stW * 3 + gap * 2)) / 2
+    if (narrow) {
+      say('환자 채혈', at[20], at[21], 1, { ...small, align: 'center', color: C.MODEL, halo: 4 })
+      say('(T세포 분리)', at[20], at[21] + 13, 1, { ...sub, align: 'center', color: C.MUTED, halo: 4 })
 
-      // Stage 1: Off-the-shelf carrier injection
-      stepCard(pen, sx0, cy, stW, ch, view.L('1) 기성품 전달체 직접 주사', '1) Off-the-shelf injection'), view.L('CAR 유전자 탑재 전달체', 'Carrier with CAR gene'), BLUE, time >= 14.2 && time < 19.5, aIn)
-      const lnpX = mix(sx0 + 62, sx0 + 136, phase(time, 14.5, 18.5))
-      drawLnp(pen, lnpX, cy + 54, 15)
+      say('외부 GMP 배양조', at[22], at[23], 1, { ...small, align: 'center', color: C.HUMAN, halo: 4 })
+      say('(3~6주 증식 대기)', at[22], at[23] + 13, 1, { ...sub, align: 'center', color: C.MUTED, halo: 4 })
 
-      txt(pen, sx0 + stW + gap / 2, cy + ch / 2 + 4, '→', aIn, { size: 14, weight: 600, align: 'center', color: TEAL })
-
-      // Stage 2: Direct T-cell programming in blood
-      const sx1 = sx0 + stW + gap
-      stepCard(pen, sx1, cy, stW, ch, view.L('2) 체내 T세포 현장 발현', '2) In-body T-cell programming'), view.L('체외 배양과 전처치 생략', 'Skips external growth'), TEAL, time >= 19.5 && time < 23.2, clamp((time - 17.5) / 0.8, 0.25, 1))
-      const dockX = mix(sx1 + 44, sx1 + 88, uDeliver)
-      if (uExpress < 0.7) drawLnp(pen, dockX, cy + 54, 11)
-      drawTcell(pen, sx1 + 114, cy + 54, 16, uExpress > 0.35, uExpress > 0.35 ? TEAL : BLUE)
-
-      txt(pen, sx1 + stW + gap / 2, cy + ch / 2 + 4, '→', aIn, { size: 14, weight: 600, align: 'center', color: TEAL })
-
-      // Stage 3: Tumor clearance + open challenges
-      const sx2 = sx1 + stW + gap
-      stepCard(pen, sx2, cy, stW, ch, view.L('3) 체내 즉시 종양 공격', '3) Direct tumor attack'), view.L('LB2501 IND 임상 검증', 'LB2501 IND trials'), GREEN, time >= 23.2, clamp((time - 21.5) / 0.8, 0.25, 1))
-      const tX = mix(sx2 + 56, sx2 + 88, uAttack)
-      drawTcell(pen, tX, cy + 54, 13, true, TEAL)
-      drawTumor(pen, sx2 + 134, cy + 54, 16, uAttack)
-
-      // Bottom caution note
-      const fy = y + h - 34
-      pen.fillStyle = rgba(GREEN, 0.1)
-      pen.beginPath()
-      pen.roundRect(x + 18, fy - 4, w - 36, 28, 7)
-      pen.fill()
-      txt(pen, x + w / 2, fy + 14, view.L('기성품 주사로 외부 제조 장벽을 낮추는 차세대 전략이며, 정밀 T세포 전달과 면역 부작용 관리를 임상에서 검증 중이다', 'Lowers external manufacturing barriers while trials validate selective T-cell delivery and immune safety'), aIn, { size: 11, weight: 600, align: 'center', color: TEAL })
+      say(pTopAtk > 0.3 ? '종양 비대' : '환자 종양', at[24], at[25], 1, { ...small, align: 'center', color: C.RISK, halo: 4 })
+      say(pTopAtk > 0.3 ? '(뒤늦은 외곽 공격)' : pGrow > 0.2 ? '(대기 중 3배 증식)' : '(초기 군집)', at[24], at[25] + 13, 1, { ...sub, align: 'center', color: C.RISK, halo: 4 })
     } else {
-      const stages = [
-        { t: 14.2, title: view.L('1) 기성품 전달체 직접 주사', '1) Direct carrier injection'), sub: view.L('CAR 유전자 설계도를 혈류에 투여', 'CAR payload enters blood'), col: BLUE },
-        { t: 18.5, title: view.L('2) 체내 T세포 현장 CAR 발현', '2) In-body T-cell CAR'), sub: view.L('체외 GMP 배양과 대기 시간 축소', 'Cuts external GMP delay'), col: TEAL },
-        { t: 22.8, title: view.L('3) 종양 표적 공격과 안전성 검증', '3) Tumor attack & trials'), sub: view.L('LB2501 IND, 정밀 전달 임상 검증 중', 'LB2501 IND in clinical testing'), col: GREEN },
-      ]
-      stages.forEach((st, i) => {
-        const a = clamp((time - st.t) / 0.7, 0.3, 1)
-        const act = time >= st.t && (i === 2 || time < stages[i + 1].t)
-        const ry = y + 40 + i * 68
-        pen.save()
-        pen.globalAlpha *= a
-        pen.fillStyle = act ? rgba(MARK, 0.28) : rgba(st.col, 0.09)
-        pen.strokeStyle = act ? rgba(DEEP, 0.95) : rgba(st.col, 0.75)
-        pen.lineWidth = act ? 1.6 : 1.1
-        pen.beginPath()
-        pen.roundRect(x + 14, ry, w - 28, 56, 8)
-        pen.fill()
-        pen.stroke()
-        txt(pen, x + 24, ry + 22, st.title, 1, { size: 11, weight: 600, color: st.col })
-        txt(pen, x + 24, ry + 42, st.sub, 0.92, { size: 11, color: INK })
-        pen.restore()
-      })
-      txt(pen, x + w / 2, y + h - 14, view.L('기성품 주사 지향, 정밀 전달 임상 검증 중', 'Off-the-shelf goal, selective delivery in trials'), aIn, { size: 11, weight: 600, align: 'center', color: TEAL })
+      say('환자 채혈 (T세포 분리)', at[20], at[21] + 2, 1, { ...small, align: 'center', color: C.MODEL, halo: 4 })
+      say('외부 GMP 배양조 (3~6주 증식)', at[22], at[23] + 2, 1, { ...small, align: 'center', color: C.HUMAN, halo: 4 })
+      say(
+        pTopAtk > 0.3 ? '종양 비대 (뒤늦은 외곽 공격)' : pGrow > 0.2 ? '환자 종양 (대기 중 증식)' : '환자 종양 (초기 14세포 군집)',
+        at[24],
+        at[25] + 2,
+        1,
+        { ...small, align: 'center', color: C.RISK, halo: 4 }
+      )
+    }
+
+    // 2. 하단 무대: 체내 CAR-T
+    say('체내(In-Vivo) CAR-T: 기성품 전달체 직접 주사', narrow ? 10 : 14, narrow ? 354 : 254, 1, { ...head, color: C.BIO })
+    say(
+      pShrink > 0.35
+        ? '외부 배양 0주 (체내 즉시 공격)'
+        : pDock > 0.2
+          ? '혈류 T세포 현장 CAR 수용체 발현'
+          : pInject > 0.05
+            ? '기성품 표적 전달체 혈류 직접 주사'
+            : '체외 배양 없이 환자 몸속 전환 대기',
+      narrow ? W - 10 : 706,
+      narrow ? 367 : 254,
+      1,
+      { size: narrow ? 10 : 11.5, weight: 600, align: 'right', color: pDock > 0.2 ? C.BIO : C.MUTED }
+    )
+
+    if (narrow) {
+      say('기성품 전달체', at[30], at[31], 1, { ...small, align: 'center', color: C.HUMAN, halo: 4 })
+      say('(혈관 직접 주사)', at[30], at[31] + 13, 1, { ...sub, align: 'center', color: C.MUTED, halo: 4 })
+
+      say('혈류 T세포 전환', at[32], at[33], 1, { ...small, align: 'center', color: pDock > 0.2 ? C.BIO : C.MODEL, halo: 4 })
+      say(pDock > 0.2 ? '(현장 CAR 발현)' : '(순환 T세포)', at[32], at[33] + 13, 1, { ...sub, align: 'center', color: pDock > 0.2 ? C.BIO : C.MUTED, halo: 4 })
+
+      say(pShrink > 0.35 ? '종양 급속 축소' : '초기 종양 군집', at[34], at[35], 1, { ...small, align: 'center', color: pShrink > 0.35 ? C.BIO : C.RISK, halo: 4 })
+      say(pShrink > 0.35 ? '(즉각 포위 사멸)' : '(같은 크기로 시작)', at[34], at[35] + 13, 1, { ...sub, align: 'center', color: pShrink > 0.35 ? C.BIO : C.MUTED, halo: 4 })
+    } else {
+      say('기성품 표적 전달체 (혈관 주사)', at[30], at[31] + 2, 1, { ...small, align: 'center', color: C.HUMAN, halo: 4 })
+      say(
+        pDock > 0.2 ? '혈류 T세포 현장 CAR-T 전환' : '혈류 순환 T세포 (체내 전환 표적)',
+        at[32],
+        at[33] + 2,
+        1,
+        { ...small, align: 'center', color: pDock > 0.2 ? C.BIO : C.MODEL, halo: 4 }
+      )
+      say(
+        pShrink > 0.35 ? '종양 군집 급속 축소 (즉각 포위)' : '환자 종양 (초기 14세포 군집)',
+        at[34],
+        at[35] + 2,
+        1,
+        { ...small, align: 'center', color: pShrink > 0.35 ? C.BIO : C.RISK, halo: 4 }
+      )
+    }
+
+    // 하단 결론 한 줄 (막대와 상자 없이 깔끔한 요약)
+    if (narrow) {
+      say(
+        pShrink > 0.3
+          ? '체외 배양 병목 해소 목표, 표적 정밀도와 면역 안전성 임상 검증 중'
+          : '체외 제조는 3~6주 대기가 필요하며 체내 전략은 혈류 T세포를 직접 전환',
+        W * 0.5,
+        668,
+        1,
+        { size: 9.8, weight: 600, align: 'center', color: pShrink > 0.3 ? C.BIO : C.INK }
+      )
+    } else {
+      say(
+        pShrink > 0.3
+          ? '기성품 주사로 체외 제조 병목을 낮추는 전략이며, T세포 표적 정밀도와 면역 안전성은 임상 검증 중'
+          : '체외 자가 CAR-T는 채혈과 외부 GMP 다주 배양 대기 동안 종양이 자랄 위험과 고비용 부담이 크다',
+        361,
+        468,
+        1,
+        { ...muted, align: 'center', color: pShrink > 0.3 ? C.BIO : C.INK }
+      )
     }
   }
 
-  function paint(pen, time, view) {
-    const { W, H, bar } = P
-    pen.fillStyle = '#e9eeee'
-    pen.fillRect(0, 0, W, H)
-
-    paintExVivo(pen, time, view)
-    paintInVivo(pen, time, view)
-
-    panel(pen, bar, TEAL)
-    const msg = P.narrow
-      ? time < 14.0
-        ? view.L('체외 CAR-T는 외부 GMP 배양에 수 주가 걸린다', 'Ex-vivo CAR-T needs weeks of GMP growth')
-        : view.L('체내 CAR-T는 혈류 T세포에 직접 CAR을 전달한다', 'In-vivo CAR-T programs T cells in the body')
-      : time < 14.0
-        ? view.L('체외 자가 CAR-T는 채혈, 외부 GMP 배양, 림프구 고갈, 재주입까지 환자별 수 주가 걸린다', 'Ex-vivo autologous CAR-T requires weeks of external GMP growth and lymphodepletion')
-        : time < 22.5
-          ? view.L('체내 CAR-T는 기성품 전달체로 혈류 속 T세포에 직접 CAR 유전자를 넣어 체외 배양을 줄인다', 'In-vivo CAR-T injects off-the-shelf carriers to program T cells directly inside the bloodstream')
-          : view.L('핵심 과제는 T세포만 정밀하게 찾아가는 전달체 설계와 사이토카인 폭풍 등 임상 안전성 검증이다', 'The key hurdle under clinical testing is selective T-cell delivery and immune safety management')
-    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, msg, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
-  }
-
-  conceptAnimation({
+  solidAnimation({
+    wasm: 'ch24-exvivo-vs-invivo-cart.wasm?v=2',
+    picture: 'ch24-exvivo-vs-invivo-cart.png',
+    describe: '상단 체외 자가 CAR-T의 외부 유리 배양조 수주 대기와 종양 증식 대 하단 체내 CAR-T의 기성품 표적 전달체 혈류 직접 주사와 현장 전환 대비',
+    sizes: [[722, 484], [350, 690]],
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 656] : [722, 476]),
-    setup,
-    paint,
-    caption(time, { L }) {
-      if (time < 14.0) return L('기존 체외(Ex-Vivo) 자가 CAR-T는 환자의 T세포를 뽑아 외부 GMP 시설에서 수 주간 배양한 뒤 림프구 고갈 전처치를 거쳐 다시 주입해야 한다.', 'Conventional ex-vivo autologous CAR-T removes patient T cells, engineers and expands them in an external GMP facility for weeks, and reinfuses them after lymphodepletion.')
-      if (time < 22.5) return L('체내(In-Vivo) CAR-T는 미리 만든 전달체에 CAR 유전자를 담아 직접 주사해 환자 혈류 안의 T세포가 현장에서 CAR을 발현하도록 유도한다.', 'In-vivo CAR-T injects off-the-shelf carriers encoding CAR so circulating T cells express the receptor directly inside the patient.')
-      return L('체외 배양과 대기 시간을 줄이는 기성품 전략으로 주목받으며 LB2501이 FDA IND 승인을 얻었지만, 정밀 표적화와 면역 부작용 관리를 임상에서 검증하는 단계다.', 'While this off-the-shelf strategy aims to remove external manufacturing bottlenecks and LB2501 received FDA IND clearance, clinical trials are validating targeting precision and immune safety.')
+    words,
+    caption: (time) => {
+      if (time < 4.5) return '체외(ex-vivo) 자가 CAR-T는 환자 혈액에서 T세포를 뽑아 외부 GMP 배양 시설로 옮기는 단계에서 시작한다.'
+      if (time < 14.5) return '외부 배양조에서 유전자를 도입하고 3~6주간 세포를 증식시키는 동안 환자 몸속의 종양 군집은 저지 없이 계속 커질 수 있다.'
+      if (time < 20.5) return '뒤늦게 림프구 제거 전처치를 거쳐 재주입하는 체외 공정과 달리, 체내(in-vivo) CAR-T는 CAR 유전자를 담은 기성품 전달체를 환자 혈관에 바로 주사한다.'
+      if (time < 25.5) return '혈류에 쏟아진 표적 전달체가 순환 T세포에 직접 결합하면 외부 배양 없이 환자 몸속 현장에서 T세포 표면에 CAR 수용체가 발현된다.'
+      return '현장에서 전환된 체내 CAR-T 세포가 초기 종양 군집을 즉시 포위해 축소시키며, T세포 선택 전달과 사이토카인 폭풍 등 면역 안전성은 임상에서 검증하는 단계다.'
     },
-    alt: ({ L }) =>
-      L(
-        '상단의 체외(Ex-Vivo) 자가 CAR-T 5단계(채혈, 외부 GMP 유전자 도입, 수 주 배양, 림프구 고갈 후 재주입, 종양 공격)와 하단의 체내(In-Vivo) CAR-T 3단계(기성품 전달체 주사, 체내 T세포 현장 발현, 종양 공격 및 안전성 검증) 비교',
-        'Top: 5-step ex-vivo autologous CAR-T workflow taking weeks of external GMP growth. Bottom: 3-step in-vivo CAR-T strategy injecting off-the-shelf carriers to program T cells inside the body.'
-      ),
+    alt: () => '상단의 체외 자가 CAR-T가 외부 유리 배양조에서 3~6주 증식하는 동안 3차원 종양 군집이 14개에서 44개로 불어나는 병목과, 하단의 체내 CAR-T가 3차원 표적 전달체 28개를 혈류에 주사해 T세포 9개를 현장에서 전환하고 초기 종양을 즉시 포위 축소시키는 대비',
   })
 })()
 </script>
