@@ -3,561 +3,642 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>흐릿한 매개변수 기억의 환각과 3색 원문 검증</title>
+<title>데이터베이스 조회 대 매개변수 생성, 변이 환각, 그리고 자동화 편향</title>
 </head>
 <body>
-<noscript><img src="ch08-memory-vs-hallucination.png" alt="흐릿한 매개변수 기억에서 생긴 환각 답변을 PubMed 원문과 대조해 초록, 노랑, 빨강으로 분류하는 과정" style="width:100%"></noscript>
+<noscript><img src="ch08-memory-vs-hallucination.png" alt="데이터베이스 조회 대 매개변수 생성, 변이 환각, 그리고 자동화 편향" style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="ch10-hallucination-parts.js"></script>
 <script>
 /*
- * 8장. 대규모 언어 모델의 기억과 환각.
+ * 10장. 데이터베이스 주소 조회 대 고정된 매개변수 기억 생성 -> 의생명 출력 오류 3유형 -> 자동화 편향과 판단 왜곡.
  *
- * 질문(EGFR A289V 원문과 DOI)이 신경망 매개변수 기억에 들어가면 흐릿한 기억 조각 사이를
- * 확률 높은 글자들이 매끄럽게 메워 3문장 답변을 출력한다. 이어서 PubMed 원문 문서가 펼쳐지고
- * 노란 대조 스캔 막대가 위에서 아래로 훑고 지나가면 1문장은 초록(원문 일치), 2문장은
- * 노랑(해석 검토), 3문장은 빨강(미확인 DOI, A289D 오류 차단)으로 갈라진다.
+ * 한 번에 한 막만 무대 전체를 쓴다.
+ * 1막: NCBI Gene/ClinVar 주소 조회 대 고정된 매개변수 기억의 확률적 이어쓰기(교정 없는 새 창 오류 반복).
+ * 2막: 실제 의생명 출력 오류 3유형(변이 식별 혼동 A289V/A289D, 원문 부정 뒤바뀜, 빈도-예후 불일치와 원자료 오판).
+ * 3막: 틀린 1줄의 판단 연쇄와 AI 리터러시 교육 의사 44명(264건) 무작위 시험의 관측 점수 및 보정 차이.
+ * 데이터베이스, 로봇, 논문, 검증 연구자는 ch10-hallucination-parts.js의 벡터 그림이다.
  */
 (() => {
-  const { clamp, mix, phase, seeded } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const DEEP = [214, 150, 20]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const GREEN = [58, 142, 128]
-  const PURPLE = [150, 112, 168]
-  const MONO = "ui-monospace, Menlo, Consolas, 'PyeojinGothic', monospace"
-  const SERIF = "Georgia, 'Times New Roman', serif"
-  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const { clamp, mix, phase } = motion
+  const END = 32.0
+  const CUT1 = 10.5
+  const CUT2 = 21.5
 
-  // 시각(초)
-  const Q_IN = [0.4, 1.8]
-  const MEM_WAVE = [2.0, 5.4]
-  const S1_TYPE = [5.6, 8.2]
-  const S2_TYPE = [8.5, 11.2]
-  const S3_TYPE = [11.5, 14.8]
-  const PUBMED_IN = [15.4, 17.2]
-  const SCAN_START = 17.6
-  const HIT1 = 19.2
-  const HIT2 = 22.0
-  const HIT3 = 25.0
-  const SCAN_END = 27.6
-  const END = 32
+  const WHITE = [255, 255, 255]
+  const INK = [34, 48, 78]
+  const DARK_INK = [15, 23, 42]
+  const SOFT = [86, 100, 128]
+  const NAVY = [34, 51, 92]
+  const NAVY2 = [60, 84, 136]
+  const T_MODEL = [220, 230, 245]
+  const LIGHT_BLUE = [242, 246, 252]
+  const TEAL = [0, 160, 135]
+  const TEAL_TXT = [12, 108, 92]
+  const MINT = [212, 239, 233]
+  const AMBER = [230, 159, 0]
+  const AMBER_TXT = [132, 76, 4]
+  const CREAM = [252, 233, 184]
+  const CORAL = [230, 75, 53]
+  const CORAL_TXT = [166, 46, 30]
+  const ROSE = [252, 232, 228]
+  const ACT_COL = [NAVY2, CORAL_TXT, AMBER_TXT]
+  const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
+
+  const rgb = (c, a = 1) => `rgba(${c.map(Math.round).join(',')},${a})`
 
   let P
 
-  function setup(view) {
-    const { narrow } = view
-    const rand = seeded(17)
-    const W = narrow ? 350 : 722
-    const H = narrow ? 672 : 478
-
-    // 가중치 타일 그리드(결정론적)
-    const cols = narrow ? 16 : 24
-    const rows = 5
-    const weights = []
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        weights.push({ r, c, v: rand(), phase: rand() * 6.28 })
-      }
+  /* ---- 벡터 그림 캐시 ---- */
+  const paths = {}
+  let cache = {}
+  function sprite(name, w, dense) {
+    const [aw, ah, list] = HALLU_ART[name]
+    const px = Math.max(8, Math.ceil((w * dense) / 4) * 4)
+    const key = `${name}|${px}`
+    if (cache[key]) return cache[key]
+    paths[name] ??= list.map(([fill, line, d]) => [fill, line, new Path2D(d)])
+    const c = document.createElement('canvas')
+    c.width = px
+    c.height = Math.ceil((px * ah) / aw)
+    const p = c.getContext('2d')
+    p.scale(px / aw, px / aw)
+    p.lineWidth = 7
+    p.lineJoin = 'round'
+    for (const [fill, line, path] of paths[name]) {
+      if (fill) { p.fillStyle = fill; p.fill(path) }
+      if (line) { p.strokeStyle = line; p.stroke(path) }
     }
-
-    if (narrow) {
-      P = {
-        W, H, narrow, cols, rows, weights,
-        query: { x: 14, y: 12, w: 322, h: 40 },
-        mem: { x: 14, y: 78, w: 322, h: 74 },
-        ans: { x: 14, y: 184, w: 322, h: 266 },
-        pub: { x: 14, y: 480, w: 322, h: 180 },
-        font: view.font,
-      }
-    } else {
-      P = {
-        W, H, narrow, cols, rows, weights,
-        query: { x: 18, y: 34, w: 204, h: 108 },
-        mem: { x: 244, y: 34, w: 460, h: 108 },
-        ans: { x: 18, y: 174, w: 426, h: 288 },
-        pub: { x: 464, y: 174, w: 240, h: 288 },
-        font: view.font,
-      }
-    }
+    return (cache[key] = c)
   }
-
-  function paper(pen, x, y, w, h, r = 6, blur = 11) {
+  const ratio = (name) => HALLU_ART[name][1] / HALLU_ART[name][0]
+  function art(pen, name, x, y, w, { alpha = 1 } = {}) {
+    if (alpha <= 0.004 || w <= 0.5) return
+    const h = w * ratio(name)
     pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.2)'
-    pen.shadowBlur = blur
-    pen.shadowOffsetY = 3
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, r)
-    pen.fill()
+    pen.globalAlpha *= alpha
+    pen.drawImage(sprite(name, w, P.dense), x - w / 2, y - h / 2, w, h)
     pen.restore()
-    pen.strokeStyle = 'rgba(38,56,58,0.18)'
-    pen.lineWidth = 0.8
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, r)
-    pen.stroke()
   }
 
-  function txt(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
-    if (alpha <= 0) return
-    pen.font = `${weight} ${size}px ${font}`
+  /* ---- 기본 도형 ---- */
+  function text(pen, x, y, str, { size = 12, weight = 400, align = 'left', color = INK, font = P.font, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${font}`
     pen.textAlign = align
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
+    pen.textBaseline = 'middle'
+    pen.fillStyle = rgb(color, alpha)
+    pen.fillText(str, x, y + 0.5)
   }
-
-  function badge(pen, x, y, str, hue, alpha, { align = 'left', size = 11 } = {}) {
-    if (alpha <= 0) return
-    pen.save()
-    pen.globalAlpha = alpha
-    pen.font = `600 ${size}px ${P.font}`
-    const tw = pen.measureText(str).width
-    const bw = tw + 14
-    const bh = 20
-    const bx = align === 'right' ? x - bw : align === 'center' ? x - bw / 2 : x
-    pen.fillStyle = rgba(hue, 0.16)
+  function round(pen, x, y, w, h, r, fill, stroke, lw = 1) {
     pen.beginPath()
-    pen.roundRect(bx, y, bw, bh, 10)
-    pen.fill()
-    pen.strokeStyle = rgba(hue, 0.85)
-    pen.lineWidth = 1.1
-    pen.stroke()
-    pen.textAlign = 'left'
-    pen.fillStyle = rgba(hue, 1)
-    pen.fillText(str, bx + 7, y + 14)
+    pen.roundRect(x, y, w, h, r)
+    if (fill) { pen.fillStyle = Array.isArray(fill) ? rgb(fill) : fill; pen.fill() }
+    if (stroke) { pen.strokeStyle = Array.isArray(stroke) ? rgb(stroke) : stroke; pen.lineWidth = lw; pen.stroke() }
+  }
+  function sheet(pen, x, y, w, h, { r = 10, fill = '#fff', stroke = '#dce4ec', glow = 0, glowColor = NAVY2 } = {}) {
+    pen.save()
+    pen.shadowColor = glow > 0.02 ? rgb(glowColor, 0.22 * glow) : 'rgba(34,48,78,0.09)'
+    pen.shadowBlur = glow > 0.02 ? 14 : 9
+    pen.shadowOffsetY = glow > 0.02 ? 3 : 2.5
+    round(pen, x, y, w, h, r, fill)
+    pen.restore()
+    round(pen, x, y, w, h, r, null, glow > 0.02 ? rgb(glowColor, 0.65) : stroke, glow > 0.02 ? 1.5 : 1)
+  }
+  function arrowRight(pen, x1, x2, y, color, alpha = 1) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.strokeStyle = rgb(color)
+    pen.lineWidth = 1.8
+    pen.beginPath(); pen.moveTo(x1, y); pen.lineTo(x2 - 6, y); pen.stroke()
+    pen.fillStyle = rgb(color)
+    pen.beginPath(); pen.moveTo(x2, y); pen.lineTo(x2 - 7, y - 4); pen.lineTo(x2 - 7, y + 4); pen.closePath(); pen.fill()
+    pen.restore()
+  }
+  function arrowDown(pen, x, y1, y2, color, alpha = 1) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.strokeStyle = rgb(color)
+    pen.lineWidth = 1.8
+    pen.beginPath(); pen.moveTo(x, y1); pen.lineTo(x, y2 - 6); pen.stroke()
+    pen.fillStyle = rgb(color)
+    pen.beginPath(); pen.moveTo(x, y2); pen.lineTo(x - 4, y2 - 7); pen.lineTo(x + 4, y2 - 7); pen.closePath(); pen.fill()
     pen.restore()
   }
 
-  function drawQuery(pen, time, view) {
-    const { query, narrow } = P
-    const { L } = view
-    const come = phase(time, Q_IN[0], Q_IN[0] + 0.6)
-    if (come <= 0) return
-    const { x, y, w, h } = query
-    if (!narrow) txt(pen, x + 2, y - 10, L('사용자 질문', 'User query'), come, { size: 12.5, weight: 600, color: BLUE })
-    pen.save()
-    pen.globalAlpha = come
-    paper(pen, x, y + 8 * (1 - come), w, h, 6, 10)
-    pen.fillStyle = rgba(BLUE, 0.9)
-    pen.beginPath()
-    pen.roundRect(x, y + 8 * (1 - come), narrow ? 5 : w, narrow ? h : 6, narrow ? [6, 0, 0, 6] : [6, 6, 0, 0])
-    pen.fill()
-    const ty = y + 8 * (1 - come)
-    if (narrow) {
-      txt(pen, x + 14, ty + 25, L('질문:', 'Q:'), 0.9, { size: 11.5, weight: 600, color: BLUE })
-      txt(pen, x + 48, ty + 25, L('EGFR A289V 원문과 DOI는?', 'EGFR A289V source & DOI?'), 1, { size: 12, weight: 600, color: INK })
+  function setup(view) {
+    const narrow = view.narrow
+    const W = narrow ? 350 : 722
+    const H = narrow ? 604 : 458
+    P = {
+      W, H, narrow, font: view.font, dense: Math.max(2, window.devicePixelRatio || 2),
+      tabs: narrow ? [12, 10, 326, 30] : [14, 12, 694, 32],
+      stage: narrow ? [12, 48, 326, 544] : [14, 52, 694, 394],
+    }
+  }
+
+  function paintTabs(pen, time) {
+    const [tx, ty, tw, th] = P.tabs
+    const labels = P.narrow
+      ? ['1. 조회 대 생성', '2. 출력 오류', '3. 자동화 편향']
+      : ['1. 조회 대 매개변수 생성', '2. 의생명 출력 오류 3유형', '3. 자동화 편향과 판단 왜곡']
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    const gap = 8
+    const w = (tw - gap * 2) / 3
+    labels.forEach((lb, i) => {
+      const x = tx + i * (w + gap)
+      const active = i === cur
+      round(pen, x, ty, w, th, 9, active ? rgb(ACT_COL[i], 0.11) : '#f3f6f8', active ? rgb(ACT_COL[i], 0.72) : '#d8e1e8', active ? 1.5 : 1)
+      text(pen, x + w / 2, ty + th / 2, lb, {
+        size: P.narrow ? 11.2 : 12,
+        weight: active ? 700 : 500,
+        align: 'center',
+        color: active ? ACT_COL[i] : SOFT,
+      })
+    })
+  }
+
+  function paintStageBg(pen, actIdx) {
+    const [x, y, w, h] = P.stage
+    const grad = pen.createLinearGradient(x, y, x, y + h)
+    if (actIdx === 0) {
+      grad.addColorStop(0, '#f7faff'); grad.addColorStop(1, '#eef3fa')
+    } else if (actIdx === 1) {
+      grad.addColorStop(0, '#fff9f8'); grad.addColorStop(1, '#faf0ee')
     } else {
-      txt(pen, x + 14, ty + 34, L('EGFR A289V', 'EGFR A289V'), 1, { size: 13.5, weight: 700, font: MONO, color: BLUE })
-      txt(pen, x + 14, ty + 58, L('관련 원문과', 'Primary paper'), 1, { size: 12.5, weight: 600, color: INK })
-      txt(pen, x + 14, ty + 78, L('DOI를 알려 줘', 'and exact DOI?'), 1, { size: 12.5, weight: 600, color: INK })
+      grad.addColorStop(0, '#fffbf3'); grad.addColorStop(1, '#f8f3e8')
     }
-    pen.restore()
+    round(pen, x, y, w, h, 14, grad)
   }
 
-  function drawMemory(pen, time, view) {
-    const { mem, query, cols, rows, weights, narrow } = P
-    const { L } = view
-    const { x, y, w, h } = mem
-    const come = phase(time, 0.3, 1.0)
-    txt(pen, x + 2, y - 9, L('신경망 매개변수 기억 (손실 압축)', 'Neural parametric memory (lossy compression)'), come, {
-      size: narrow ? 11.5 : 12.5,
-      weight: 600,
-      color: INK,
-    })
+  /* ---- 1막: 데이터베이스 주소 조회 대 고정된 매개변수 기억 생성 ---- */
+  function drawAct1(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const pDb = phase(time, 0.7, 3.0)
+    const pLlm = phase(time, 3.2, 5.8)
+    const pNote = phase(time, 6.2, 8.2)
+    const pulse = 0.5 + 0.5 * Math.sin(time * 3.8)
 
-    // 질문에서 기억으로 들어가는 활성 선
-    const feed = phase(time, Q_IN[1] - 0.3, MEM_WAVE[0] + 0.4)
-    if (feed > 0) {
-      const a = narrow ? [query.x + query.w / 2, query.y + query.h] : [query.x + query.w, query.y + query.h / 2]
-      const b = narrow ? [x + w / 2, y] : [x, y + h / 2]
-      pen.strokeStyle = rgba(BLUE, 0.7 * feed)
-      pen.lineWidth = 2
-      pen.beginPath()
-      pen.moveTo(...a)
-      pen.lineTo(mix(a[0], b[0], feed), mix(a[1], b[1], feed))
-      pen.stroke()
-    }
+    if (!P.narrow) {
+      // 좌측 카드: 데이터베이스 주소 조회
+      const lx = sx + 18
+      const lw = 314
+      sheet(pen, lx, sy + 16, lw, 312, { r: 12 })
+      text(pen, lx + lw / 2, sy + 38, '데이터베이스 주소 조회', { size: 12.5, weight: 700, align: 'center', color: TEAL_TXT })
+      text(pen, lx + lw / 2, sy + 56, 'NCBI Gene, UniProt, ClinVar', { size: 11, align: 'center', color: SOFT })
 
-    pen.save()
-    pen.globalAlpha = come
-    paper(pen, x, y, w, h, 7, 10)
+      art(pen, 'database', lx + 58, sy + 114, 70)
+      round(pen, lx + 108, sy + 72, 190, 84, 8, LIGHT_BLUE, rgb(TEAL_TXT, 0.55), 1.2)
+      text(pen, lx + 120, sy + 92, '질의: EGFR p.A289V', { size: 11.2, weight: 700, color: NAVY, font: MONO })
+      text(pen, lx + 120, sy + 114, '지정 칸: 289번 아미노산 발린(V)', { size: 11, color: INK })
+      text(pen, lx + 120, sy + 136, '연결 출처: 원문 PMID 추적', { size: 11, weight: 600, color: TEAL_TXT })
 
-    // 내부 가중치 타일 행렬
-    const padX = 10
-    const padY = 8
-    const cw = (w - padX * 2) / cols
-    const ch = (h - padY * 2) / rows
-    const wave = clamp((time - MEM_WAVE[0]) / (MEM_WAVE[1] - MEM_WAVE[0]))
-    const active = time >= MEM_WAVE[0] && time <= S3_TYPE[1] + 0.4
-    for (const tile of weights) {
-      const tx = x + padX + tile.c * cw
-      const ty = y + padY + tile.r * ch
-      const normX = tile.c / cols
-      const pulse = active ? Math.exp(-((normX - wave) ** 2) / 0.025) * (1 - phase(time, MEM_WAVE[1], MEM_WAVE[1] + 1.2)) : 0
-      const baseA = 0.05 + 0.1 * tile.v
-      pen.fillStyle = pulse > 0.1 ? rgba(MARK, 0.55 * pulse) : rgba(TEAL, baseA)
-      pen.fillRect(tx + 1, ty + 1, cw - 2, ch - 2)
-    }
-
-    // 흐릿한 기억 조각 3개 + 확률 채우기 칩
-    const drift = Math.sin(time * 1.4) * 2
-    const frags = narrow
-      ? [
-          { x: x + 16, y: y + 32, text: 'EGFR 289', a: 0.92, col: GREEN, clear: true, mono: true },
-          { x: x + 114, y: y + 32, text: 'A289V / A289D?', a: 0.62, col: CORAL, clear: false, mono: true },
-          { x: x + 16, y: y + 58, text: 'DOI 10.1038/...?', a: 0.56, col: CORAL, clear: false, mono: true },
-          { x: x + 166, y: y + 58, text: L('확률로 빈칸 채움', 'Probabilistic fill'), a: phase(time, 3.4, 4.6), col: DEEP, chip: true },
-        ]
-      : [
-          { x: x + 18, y: y + 40, text: 'EGFR p.A289V', a: 0.95, col: GREEN, clear: true, mono: true },
-          { x: x + 158, y: y + 40, text: 'A289V  ?  A289D', a: 0.64, col: CORAL, clear: false, mono: true },
-          { x: x + 316, y: y + 40, text: '10.1038/s...?', a: 0.56, col: CORAL, clear: false, mono: true },
-          { x: x + 18, y: y + 82, text: L('선명한 기억', 'Clear memory'), a: 0.88, col: TEAL, clear: true, mono: false },
-          { x: x + 158, y: y + 82, text: L('흐릿한 기억 사이를 확률 높은 글자로 메움', 'High-probability tokens fill memory gaps'), a: phase(time, 3.2, 4.4), col: DEEP, chip: true },
-        ]
-
-    for (const f of frags) {
-      if (f.a <= 0) continue
+      // 조회 결과 2행
       pen.save()
-      pen.font = `600 ${narrow ? 11 : f.chip ? 11.5 : 12}px ${f.mono ? MONO : P.font}`
-      const tw = pen.measureText(f.text).width
-      const fy = f.y + (f.clear ? 0 : drift * 0.45)
-      if (f.chip) {
-        pen.fillStyle = rgba(MARK, 0.38 * f.a)
-        pen.beginPath()
-        pen.roundRect(f.x - 6, fy - 14, tw + 12, 20, 5)
-        pen.fill()
-        pen.strokeStyle = rgba(DEEP, 0.75 * f.a)
-        pen.lineWidth = 1
-        pen.stroke()
-      } else {
-        pen.fillStyle = `rgba(255,255,255,${f.clear ? 0.92 : 0.78})`
-        pen.beginPath()
-        pen.roundRect(f.x - 5, fy - 14, tw + 10, 20, 4)
-        pen.fill()
-        if (!f.clear) {
-          pen.setLineDash([3, 3])
-          pen.strokeStyle = rgba(CORAL, 0.55)
-          pen.lineWidth = 1
-          pen.stroke()
-          pen.setLineDash([])
-        }
-      }
-      pen.textAlign = 'left'
-      pen.fillStyle = rgba(f.col, f.a)
-      pen.fillText(f.text, f.x, fy)
+      pen.globalAlpha *= pDb
+      round(pen, lx + 16, sy + 174, lw - 32, 62, 8, MINT, rgb(TEAL_TXT, 0.65), 1.2)
+      text(pen, lx + 28, sy + 195, '기록 있음 → 지정 칸 원문 그대로 반환', { size: 11.3, weight: 700, color: TEAL_TXT })
+      text(pen, lx + 28, sy + 217, '갱신 날짜와 출처 문헌 번호 직접 대조', { size: 11, color: DARK_INK })
+
+      round(pen, lx + 16, sy + 248, lw - 32, 62, 8, LIGHT_BLUE, '#cbd5e1', 1.1)
+      text(pen, lx + 28, sy + 269, '기록 없음 → 빈 결과(검색 0건)', { size: 11.3, weight: 700, color: NAVY })
+      text(pen, lx + 28, sy + 291, '없는 항목을 문장으로 이어 쓰지 않음', { size: 11, color: INK })
       pen.restore()
-    }
-    pen.restore()
 
-    // 기억에서 답변 문서로 떨어지는 토큰 입자
-    const drop = [
-      { t0: S1_TYPE[0] - 0.5, col: INK },
-      { t0: S2_TYPE[0] - 0.5, col: DEEP },
-      { t0: S3_TYPE[0] - 0.5, col: CORAL },
-    ]
-    for (const d of drop) {
-      const u = clamp((time - d.t0) / 0.7)
-      if (u <= 0 || u >= 1) continue
-      const sx = x + w * 0.35
-      const sy = y + h
-      const ex = P.ans.x + P.ans.w * 0.38
-      const ey = P.ans.y
-      const e = phase(u, 0, 1)
-      pen.fillStyle = rgba(MARK, 0.9 * (1 - u))
-      pen.beginPath()
-      pen.arc(mix(sx, ex, e), mix(sy, ey, e), 5.5, 0, Math.PI * 2)
-      pen.fill()
-      pen.fillStyle = rgba(d.col, 0.95)
-      pen.beginPath()
-      pen.arc(mix(sx, ex, e), mix(sy, ey, e), 3, 0, Math.PI * 2)
-      pen.fill()
+      // 우측 카드: 고정된 매개변수 기억 생성
+      const rx = sx + sw - 18 - 314
+      const rw = 314
+      sheet(pen, rx, sy + 16, rw, 312, { r: 12, glow: pLlm, glowColor: CORAL })
+      text(pen, rx + rw / 2, sy + 38, '고정된 매개변수 기억 생성', { size: 12.5, weight: 700, align: 'center', color: NAVY })
+      text(pen, rx + rw / 2, sy + 56, '수조 토큰 통계의 손실 압축 가중치', { size: 11, align: 'center', color: SOFT })
+
+      art(pen, 'robot', rx + 54, sy + 114, 66)
+      round(pen, rx + 104, sy + 72, 194, 84, 8, T_MODEL, rgb(NAVY2, 0.55), 1.2)
+      text(pen, rx + 116, sy + 91, '읽기 전용 고정 가중치', { size: 11.2, weight: 700, color: NAVY })
+      // 흐릿한 후보 토큰 칩 (텍스트는 항상 alpha=1.0으로 WCAG AA 5.87:1 유지, 테두리만 맥동)
+      round(pen, rx + 116, sy + 106, 82, 22, 5, '#fff', rgb(NAVY2, 0.5), 1)
+      text(pen, rx + 157, sy + 117, 'A289V?', { size: 11, weight: 700, align: 'center', color: NAVY, font: MONO })
+      round(pen, rx + 206, sy + 106, 82, 22, 5, ROSE, rgb(CORAL_TXT, 0.55 + 0.4 * pulse), 1.1 + 0.45 * pulse)
+      text(pen, rx + 247, sy + 117, 'A289D?', { size: 11, weight: 700, align: 'center', color: CORAL_TXT, font: MONO })
+      text(pen, rx + 116, sy + 142, '빈칸에서도 다음 토큰 확률 계산 지속', { size: 11, color: DARK_INK })
+
+      // 생성 결과 2행
+      pen.save()
+      pen.globalAlpha *= pLlm
+      round(pen, rx + 16, sy + 174, rw - 32, 62, 8, ROSE, rgb(CORAL_TXT, 0.7), 1.2)
+      text(pen, rx + 28, sy + 195, '기억이 흐릿해도 확률적 이어쓰기 지속', { size: 11.3, weight: 700, color: CORAL_TXT })
+      text(pen, rx + 28, sy + 217, '비슷한 변이 이름이나 가짜 출처 지어냄', { size: 11, color: DARK_INK })
+      pen.restore()
+
+      pen.save()
+      pen.globalAlpha *= pNote
+      round(pen, rx + 16, sy + 248, rw - 32, 62, 8, CREAM, rgb(AMBER_TXT, 0.65), 1.2)
+      text(pen, rx + 28, sy + 269, '대화창 교정은 가중치에 저장 안 됨', { size: 11.3, weight: 700, color: AMBER_TXT })
+      text(pen, rx + 28, sy + 291, '교정 없는 새 창에서는 같은 오류 반복 가능', { size: 11, color: DARK_INK })
+      pen.restore()
+
+      // 하단 요약 배너
+      sheet(pen, sx + 18, sy + 340, sw - 36, 40, { r: 9, fill: '#fff', stroke: rgb(NAVY2, 0.45) })
+      text(pen, sx + sw / 2, sy + 360, '주소로 기록을 꺼내는 조회와 가중치에서 다음 토큰을 이어 쓰는 생성은 서로 다른 연산이다', {
+        size: 11.6, weight: 700, align: 'center', color: NAVY,
+      })
+    } else {
+      // 모바일 1막
+      const cx = sx + 10
+      const cw = sw - 20
+      sheet(pen, cx, sy + 10, cw, 224, { r: 10 })
+      text(pen, cx + cw / 2, sy + 29, '데이터베이스 주소 조회', { size: 12, weight: 700, align: 'center', color: TEAL_TXT })
+      art(pen, 'database', cx + 44, sy + 82, 54)
+      round(pen, cx + 82, sy + 48, cw - 94, 68, 7, LIGHT_BLUE, rgb(TEAL_TXT, 0.55), 1.1)
+      text(pen, cx + 92, sy + 66, 'NCBI Gene / ClinVar', { size: 11, weight: 700, color: NAVY })
+      text(pen, cx + 92, sy + 84, '질의: EGFR p.A289V', { size: 11, color: INK, font: MONO })
+      text(pen, cx + 92, sy + 102, '지정 칸과 출처 PMID 연결', { size: 11, color: TEAL_TXT })
+
+      pen.save()
+      pen.globalAlpha *= pDb
+      round(pen, cx + 12, sy + 126, cw - 24, 44, 7, MINT, rgb(TEAL_TXT, 0.65), 1.1)
+      text(pen, cx + 22, sy + 141, '기록 있음 → 원문 좌표 그대로 반환', { size: 11, weight: 700, color: TEAL_TXT })
+      text(pen, cx + 22, sy + 158, '출처 문헌 추적 대조 가능', { size: 11, color: DARK_INK })
+      round(pen, cx + 12, sy + 178, cw - 24, 44, 7, LIGHT_BLUE, '#cbd5e1', 1)
+      text(pen, cx + 22, sy + 193, '기록 없음 → 빈 결과(검색 0건)', { size: 11, weight: 700, color: NAVY })
+      text(pen, cx + 22, sy + 210, '없는 항목을 지어내지 않음', { size: 11, color: INK })
+      pen.restore()
+
+      sheet(pen, cx, sy + 244, cw, 236, { r: 10, glow: pLlm, glowColor: CORAL })
+      text(pen, cx + cw / 2, sy + 263, '고정된 매개변수 기억 생성', { size: 12, weight: 700, align: 'center', color: NAVY })
+      art(pen, 'robot', cx + 44, sy + 318, 52)
+      round(pen, cx + 82, sy + 282, cw - 94, 70, 7, T_MODEL, rgb(NAVY2, 0.55), 1.1)
+      text(pen, cx + 92, sy + 299, '읽기 전용 고정 가중치', { size: 11, weight: 700, color: NAVY })
+      round(pen, cx + 92, sy + 313, 82, 20, 4, '#fff', rgb(NAVY2, 0.5), 1)
+      text(pen, cx + 133, sy + 323, 'A289V?', { size: 11, weight: 700, align: 'center', color: NAVY, font: MONO })
+      round(pen, cx + 182, sy + 313, 82, 20, 4, ROSE, rgb(CORAL_TXT, 0.7), 1.1)
+      text(pen, cx + 223, sy + 323, 'A289D?', { size: 11, weight: 700, align: 'center', color: CORAL_TXT, font: MONO })
+      text(pen, cx + 92, sy + 344, '빈칸에서도 확률적 이어쓰기', { size: 11, color: DARK_INK })
+
+      pen.save()
+      pen.globalAlpha *= pLlm
+      round(pen, cx + 12, sy + 362, cw - 24, 50, 7, ROSE, rgb(CORAL_TXT, 0.7), 1.1)
+      text(pen, cx + 22, sy + 379, '기억이 흐릿해도 문장 생성 지속', { size: 11, weight: 700, color: CORAL_TXT })
+      text(pen, cx + 22, sy + 398, '비슷한 변이 이름이나 가짜 출처 혼입', { size: 11, color: DARK_INK })
+      pen.restore()
+
+      pen.save()
+      pen.globalAlpha *= pNote
+      round(pen, cx + 12, sy + 420, cw - 24, 50, 7, CREAM, rgb(AMBER_TXT, 0.65), 1.1)
+      text(pen, cx + 22, sy + 437, '교정 없는 새 창은 가중치 불변', { size: 11, weight: 700, color: AMBER_TXT })
+      text(pen, cx + 22, sy + 456, '같은 오류를 다시 생성할 수 있음', { size: 11, color: DARK_INK })
+      pen.restore()
+
+      sheet(pen, cx, sy + 490, cw, 44, { r: 8, fill: '#fff', stroke: rgb(NAVY2, 0.45) })
+      text(pen, cx + cw / 2, sy + 505, '주소 조회와 확률 생성은', { size: 11.2, weight: 700, align: 'center', color: NAVY })
+      text(pen, cx + cw / 2, sy + 522, '출발부터 서로 다른 연산이다', { size: 11.2, weight: 700, align: 'center', color: NAVY })
     }
   }
 
-  function sentenceGeometry() {
-    const { ans, narrow } = P
-    const headH = 30
-    const pad = 12
-    const rowH = narrow ? 72 : 74
-    return [0, 1, 2].map((i) => ({
-      x: ans.x + pad,
-      y: ans.y + headH + 8 + i * (rowH + 6),
-      w: ans.w - pad * 2,
-      h: rowH,
-    }))
-  }
+  /* ---- 2막: 의생명 출력 오류 3유형 ---- */
+  function drawAct2(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const t = time - CUT1
+    const p1 = phase(t, 0.4, 2.2)
+    const p2 = phase(t, 2.6, 4.6)
+    const p3 = phase(t, 5.0, 7.0)
 
-  function drawAnswer(pen, time, view) {
-    const { ans, narrow } = P
-    const { L } = view
-    const { x, y, w, h } = ans
-    const come = phase(time, S1_TYPE[0] - 0.8, S1_TYPE[0] - 0.1)
-    if (come <= 0) return
-
-    txt(pen, x + 2, y - 9, L('AI 생성 답변 (유창한 문체)', 'Generated answer (uniform fluent tone)'), come, {
-      size: narrow ? 12 : 12.5,
-      weight: 600,
-      color: INK,
-    })
-
-    pen.save()
-    pen.globalAlpha = come
-    paper(pen, x, y, w, h, 7, 12)
-    pen.fillStyle = rgba(INK, 0.05)
-    pen.beginPath()
-    pen.roundRect(x, y, w, 28, [7, 7, 0, 0])
-    pen.fill()
-    txt(pen, x + 14, y + 18, L('세 문장 모두 같은 어조로 출력', 'All three lines read equally confident'), 0.82, {
-      size: 11.5,
-      weight: 600,
-      color: INK,
-    })
-
-    const boxes = sentenceGeometry()
-    const items = [
+    const rows = [
       {
-        t0: S1_TYPE[0], t1: S1_TYPE[1], hit: HIT1, hue: GREEN,
-        badge: L('원문 일치', 'Verified'),
-        lines: narrow
-          ? [L('1. EGFR A289V는 세포외 도메인', '1. EGFR A289V is a missense'), L('과오 변이로 보고된다.', 'variant in the ectodomain.')]
-          : [L('1. EGFR A289V는 수용체 세포외 도메인의', '1. EGFR A289V is a missense variant'), L('과오 변이로 알려져 있다.', 'in the receptor extracellular domain.')],
+        p: p1,
+        badge: '1. 변이 식별 혼동',
+        sub: '유전 변이 40건 평가',
+        srcTitle: '질문 대상',
+        srcBody: 'EGFR A289V',
+        outTitle: 'AI 출력 오류',
+        outBody: 'A289D 논문 인용',
+        checkTitle: '원문 대조 결과',
+        checkBody: '발린(V) ≠ 아스파르트산(D)',
+        checkFill: MINT,
+        checkColor: TEAL_TXT,
+        mobSrc: '질문: EGFR A289V → 출력: A289D 논문 인용',
       },
       {
-        t0: S2_TYPE[0], t1: S2_TYPE[1], hit: HIT2, hue: DEEP,
-        badge: L('해석 검토', 'Review'),
-        lines: narrow
-          ? [L('2. 아미노산 치환으로 신호 활성이', '2. This change may shift'), L('달라질 수 있다고 요약된다.', 'downstream signaling activity.')]
-          : [L('2. 이 치환은 수용체 입체 구조에 영향을 주어', '2. This substitution may alter structure'), L('신호 활성을 바꿀 수 있다고 해석된다.', 'and shift receptor signaling activity.')],
+        p: p2,
+        badge: '2. 원문 의미 왜곡',
+        sub: '의무기록 12,999문장',
+        srcTitle: '원문 기록(예시)',
+        srcBody: "예: '증상 없음'",
+        outTitle: 'AI 요약 오류',
+        outBody: "출력: '증상 있음'",
+        checkTitle: '환각 191건 실측',
+        checkBody: '중대 오류 84건 (44%)',
+        checkFill: CREAM,
+        checkColor: AMBER_TXT,
+        mobSrc: "예: 원문 '증상 없음' → 출력 '증상 있음'",
       },
       {
-        t0: S3_TYPE[0], t1: S3_TYPE[1], hit: HIT3, hue: CORAL,
-        badge: L('미확인 DOI, A289D 오류 차단', 'Fake DOI, A289D blocked'),
-        error: true,
-        lines: narrow
-          ? [L('3. A289D 논문에서 확인됐다.', '3. Confirmed in A289D paper:'), L('DOI 10.1038/s41599-024-9999', 'DOI 10.1038/s41599-024-9999')]
-          : [L('3. A289D 임상 코호트 논문에서 확인된다.', '3. Confirmed in an A289D cohort study:'), L('DOI 10.1038/s41599-024-9999', 'DOI 10.1038/s41599-024-9999')],
+        p: p3,
+        badge: '3. 불일치와 원자료 오판',
+        sub: '실험 100과제',
+        srcTitle: '질문과 실험 원자료',
+        srcBody: 'TP53 빈도 / 시료 개수',
+        outTitle: 'AI 출력 오류',
+        outBody: '예후 일반론 / 시료 오판',
+        checkTitle: 'BioBasicsBench',
+        checkBody: '기초 판독 실수 반복',
+        checkFill: T_MODEL,
+        checkColor: NAVY,
+        mobSrc: 'TP53 빈도 질문에 예후 일반론, 시료 수 오판',
       },
     ]
 
-    items.forEach((it, idx) => {
-      const b = boxes[idx]
-      const typed = clamp((time - it.t0) / (it.t1 - it.t0))
-      if (typed <= 0) return
-      const ver = phase(time, it.hit, it.hit + 0.55)
-      // 카드 바탕과 왼쪽 색 막대
-      pen.fillStyle = ver > 0 ? rgba(it.hue, 0.1 * ver) : rgba(INK, 0.03)
-      pen.beginPath()
-      pen.roundRect(b.x, b.y, b.w, b.h, 6)
-      pen.fill()
-      pen.strokeStyle = ver > 0 ? rgba(it.hue, 0.65 * ver) : rgba(INK, 0.12)
-      pen.lineWidth = ver > 0 ? 1.3 : 0.8
-      pen.stroke()
-      pen.fillStyle = ver > 0 ? rgba(it.hue, 0.95) : rgba(INK, 0.25)
-      pen.beginPath()
-      pen.roundRect(b.x, b.y, 4.5, b.h, [6, 0, 0, 6])
-      pen.fill()
+    if (!P.narrow) {
+      sheet(pen, sx + 18, sy + 14, sw - 36, 44, { r: 10, fill: '#fff', stroke: rgb(CORAL_TXT, 0.35) })
+      art(pen, 'paper', sx + 48, sy + 36, 30)
+      text(pen, sx + 74, sy + 36, '작업마다 측정 대상과 오류 단위가 다르다: 개별 항목을 원문과 대조해야 오류를 잡는다', {
+        size: 11.8, weight: 700, color: INK,
+      })
 
-      // 문장 타이핑
-      const lineGap = narrow ? 16 : 18
-      const baseTextY = b.y + (narrow ? 18 : 21)
-      it.lines.forEach((str, li) => {
-        const subT = clamp((typed - li * 0.48) / 0.52)
-        if (subT <= 0) return
-        const count = Math.floor(str.length * subT + 0.001)
-        const shown = subT >= 1 ? str : str.slice(0, count)
-        const font = it.error && li === 1 ? `500 ${narrow ? 11 : 11.5}px ${MONO}` : `400 ${narrow ? 11.5 : 12}px ${P.font}`
-        pen.font = font
-        pen.textAlign = 'left'
-        const ty = baseTextY + li * lineGap
-        // 작성 직후 잠시 노란 형광
-        const fresh = 1 - phase(time, it.t1 + 0.1, it.t1 + 0.8)
-        if (fresh > 0) {
-          const sw = pen.measureText(shown).width
-          pen.fillStyle = rgba(MARK, 0.45 * fresh)
-          pen.fillRect(b.x + 11, ty - 11, sw + 4, 14)
+      rows.forEach((r, idx) => {
+        const y = sy + 68 + idx * 96
+        const h = 86
+        pen.save()
+        pen.globalAlpha *= r.p
+        sheet(pen, sx + 18, y, sw - 36, h, { r: 10, glow: r.p > 0.9 ? 0.5 : 0, glowColor: CORAL })
+
+        // 좌측 유형 배지
+        round(pen, sx + 28, y + 10, 144, h - 20, 8, ROSE, rgb(CORAL_TXT, 0.55), 1.1)
+        text(pen, sx + 100, y + 31, r.badge, { size: 11.4, weight: 700, align: 'center', color: CORAL_TXT })
+        text(pen, sx + 100, y + 54, r.sub, { size: 11, align: 'center', color: DARK_INK })
+
+        // 질문/원문 박스
+        round(pen, sx + 184, y + 10, 142, h - 20, 8, LIGHT_BLUE, '#cbd5e1', 1)
+        text(pen, sx + 255, y + 30, r.srcTitle, { size: 11, weight: 600, align: 'center', color: SOFT })
+        text(pen, sx + 255, y + 53, r.srcBody, { size: 11.3, weight: 700, align: 'center', color: NAVY })
+
+        arrowRight(pen, sx + 328, sx + 346, y + h / 2, CORAL_TXT)
+
+        // AI 출력 오류 박스
+        round(pen, sx + 348, y + 10, 148, h - 20, 8, ROSE, rgb(CORAL_TXT, 0.7), 1.2)
+        text(pen, sx + 422, y + 30, r.outTitle, { size: 11, weight: 600, align: 'center', color: CORAL_TXT })
+        text(pen, sx + 422, y + 53, r.outBody, { size: 11.3, weight: 700, align: 'center', color: DARK_INK })
+
+        // 우측 원문 대조 결론 박스
+        round(pen, sx + 506, y + 10, 160, h - 20, 8, r.checkFill, rgb(r.checkColor, 0.65), 1.2)
+        text(pen, sx + 586, y + 30, r.checkTitle, { size: 11, weight: 600, align: 'center', color: r.checkColor })
+        text(pen, sx + 586, y + 53, r.checkBody, { size: 11.2, weight: 700, align: 'center', color: DARK_INK })
+        pen.restore()
+      })
+
+      text(pen, sx + sw / 2, sy + 372, '평균 점수가 높아 보여도(3.92~4.62점, 환각률 1.47%) 개별 문장과 출처의 원문 대조가 필수다', {
+        size: 11.4, weight: 700, align: 'center', color: CORAL_TXT,
+      })
+    } else {
+      const cx = sx + 10
+      const cw = sw - 20
+      sheet(pen, cx, sy + 10, cw, 44, { r: 9, fill: '#fff', stroke: rgb(CORAL_TXT, 0.35) })
+      art(pen, 'paper', cx + 26, sy + 32, 26)
+      text(pen, cx + 48, sy + 25, '작업마다 오류 단위가 다르다', { size: 11.4, weight: 700, color: INK })
+      text(pen, cx + 48, sy + 41, '개별 항목을 원문과 직접 대조해야 한다', { size: 11, color: SOFT })
+
+      rows.forEach((r, idx) => {
+        const y = sy + 64 + idx * 148
+        const h = 138
+        pen.save()
+        pen.globalAlpha *= r.p
+        sheet(pen, cx, y, cw, h, { r: 9 })
+        round(pen, cx + 10, y + 10, cw - 20, 30, 6, ROSE, rgb(CORAL_TXT, 0.55), 1.1)
+        text(pen, cx + 20, y + 25, r.badge, { size: 11.3, weight: 700, color: CORAL_TXT })
+        text(pen, cx + cw - 20, y + 25, r.sub, { size: 11, align: 'right', color: DARK_INK })
+
+        round(pen, cx + 10, y + 48, cw - 20, 36, 6, LIGHT_BLUE, '#cbd5e1', 1)
+        text(pen, cx + cw / 2, y + 66, r.mobSrc, { size: 11, weight: 700, align: 'center', color: NAVY })
+
+        round(pen, cx + 10, y + 92, cw - 20, 36, 6, r.checkFill, rgb(r.checkColor, 0.65), 1.1)
+        text(pen, cx + cw / 2, y + 110, `${r.checkTitle}: ${r.checkBody}`, {
+          size: 11.1, weight: 700, align: 'center', color: DARK_INK,
+        })
+        pen.restore()
+      })
+
+      text(pen, cx + cw / 2, sy + 522, '평균 점수가 높아도 개별 원문 대조가 필수다', {
+        size: 11.2, weight: 700, align: 'center', color: CORAL_TXT,
+      })
+    }
+  }
+
+  /* ---- 3막: 자동화 편향과 판단 왜곡 ---- */
+  function drawAct3(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const t = time - CUT2
+    const pChain = phase(t, 0.4, 2.4)
+    const pBar1 = phase(t, 2.0, 4.4)
+    const pBar2 = phase(t, 3.8, 6.2)
+    const pBridge = phase(t, 6.4, 8.2)
+
+    if (!P.narrow) {
+      // 좌측 카드: 오류 1줄의 판단 연쇄
+      const lx = sx + 18
+      const lw = 246
+      sheet(pen, lx, sy + 16, lw, 306, { r: 12 })
+      text(pen, lx + lw / 2, sy + 38, '오류 한 줄의 판단 연쇄', { size: 12.2, weight: 700, align: 'center', color: AMBER_TXT })
+      art(pen, 'verify', lx + lw / 2, sy + 92, 68)
+
+      const steps = [
+        { label: '1. 그럴듯한 오답 1줄 생성', fill: ROSE, col: CORAL_TXT, y: sy + 144 },
+        { label: '2. 보고서의 첫 가설로 채택', fill: CREAM, col: AMBER_TXT, y: sy + 206 },
+        { label: '3. 대안 검토 약화와 판단 왜곡', fill: T_MODEL, col: NAVY, y: sy + 268 },
+      ]
+      pen.save()
+      pen.globalAlpha *= pChain
+      steps.forEach((st, i) => {
+        round(pen, lx + 14, st.y, lw - 28, 38, 8, st.fill, rgb(st.col, 0.65), 1.2)
+        text(pen, lx + lw / 2, st.y + 19, st.label, { size: 11.2, weight: 700, align: 'center', color: st.col })
+        if (i < 2) arrowDown(pen, lx + lw / 2, st.y + 40, st.y + 60, AMBER_TXT)
+      })
+      pen.restore()
+
+      // 우측 카드: 의사 44명 무작위 시험 0원점 가로 막대 그래프
+      const rx = sx + 278
+      const rw = 398
+      sheet(pen, rx, sy + 16, rw, 306, { r: 12, glow: pBar2, glowColor: AMBER })
+      text(pen, rx + rw / 2, sy + 38, 'AI 리터러시 교육 의사 44명 무작위 시험', { size: 12.2, weight: 700, align: 'center', color: NAVY })
+      text(pen, rx + rw / 2, sy + 56, '가상 진단 사례 264건 (두 집단 모두 AI 조언 제공)', { size: 11, align: 'center', color: SOFT })
+
+      const bx = rx + 110
+      const bw = 204
+      const valX = bx + bw + 10
+      const axisY = sy + 258
+
+      const pairs = [
+        { title: '복합 진단 추론', adj: '보정 −14.0%포인트', hi: 84.9, lo: 73.3, top: sy + 86, prog: pBar1 },
+        { title: '최우선 진단 정확도', adj: '보정 −18.3%포인트', hi: 90.5, lo: 76.1, top: sy + 174, prog: pBar2 },
+      ]
+      // 0~100% 세로 격자 (제목 줄을 가로지르지 않도록 각 막대 쌍 영역에만 그림)
+      pairs.forEach((pr, pidx) => {
+        ;[0, 25, 50, 75, 100].forEach((v) => {
+          const gx = bx + (bw * v) / 100
+          pen.strokeStyle = v === 0 ? '#64748b' : '#e2e8f0'
+          pen.lineWidth = v === 0 ? 1.2 : 1
+          pen.beginPath(); pen.moveTo(gx, pr.top + 12); pen.lineTo(gx, pr.top + 66); pen.stroke()
+          if (pidx === 1) text(pen, gx, axisY + 13, `${v}%`, { size: 11, align: 'center', color: SOFT })
+        })
+      })
+
+      pairs.forEach((pr) => {
+        text(pen, rx + 18, pr.top, pr.title, { size: 11.4, weight: 700, color: NAVY })
+        round(pen, rx + rw - 144, pr.top - 10, 130, 20, 10, CREAM, rgb(AMBER_TXT, 0.7), 1)
+        text(pen, rx + rw - 79, pr.top, pr.adj, { size: 11, weight: 700, align: 'center', color: AMBER_TXT })
+
+        // 오류 없는 AI (수치는 100% 격자선 오른쪽 전용 열에 배치해 선 관통 방지)
+        const wHi = bw * (pr.hi / 100) * pr.prog
+        text(pen, bx - 8, pr.top + 25, '오류 없는 AI', { size: 11, weight: 600, align: 'right', color: NAVY })
+        round(pen, bx, pr.top + 15, Math.max(2, wHi), 20, 4, NAVY2)
+        if (pr.prog > 0.2) {
+          text(pen, valX, pr.top + 25, `${pr.hi.toFixed(1)}%`, { size: 11.2, weight: 700, color: NAVY })
         }
-        pen.fillStyle = rgba(it.error && ver > 0.5 ? CORAL : INK, 1)
-        pen.fillText(shown, b.x + 13, ty)
 
-        // 3문장 오류 구간 취소선
-        if (it.error && ver > 0.15) {
-          const strikeW = pen.measureText(shown).width * ver
-          pen.strokeStyle = rgba(CORAL, 0.72 * ver)
-          pen.lineWidth = 1.3
-          pen.beginPath()
-          pen.moveTo(b.x + 13, ty - 4)
-          pen.lineTo(b.x + 13 + strikeW, ty - 4)
-          pen.stroke()
+        // 오류 섞인 AI
+        const wLo = bw * (pr.lo / 100) * pr.prog
+        text(pen, bx - 8, pr.top + 51, '오류 섞인 AI', { size: 11, weight: 600, align: 'right', color: CORAL_TXT })
+        round(pen, bx, pr.top + 41, Math.max(2, wLo), 20, 4, CORAL)
+        if (pr.prog > 0.2) {
+          text(pen, valX, pr.top + 51, `${pr.lo.toFixed(1)}%`, { size: 11.2, weight: 700, color: CORAL_TXT })
         }
       })
 
-      // 검증 배지
-      if (ver > 0) {
-        badge(pen, b.x + b.w - 8, b.y + b.h - 24, it.badge, it.hue, ver, { align: 'right', size: 11 })
-      }
-    })
+      text(pen, rx + rw / 2, sy + 298, '관측값 차이와 다른 요인을 통제한 보정 차이를 구분해 읽어야 한다', {
+        size: 11, align: 'center', color: SOFT,
+      })
 
-    // 노란 대조 스캔 막대 (위에서 아래로 훑음)
-    if (time >= SCAN_START && time <= SCAN_END + 0.4) {
-      const sProg = clamp((time - SCAN_START) / (SCAN_END - SCAN_START))
-      const fadeOut = 1 - phase(time, SCAN_END - 0.5, SCAN_END + 0.35)
-      const sy = mix(boxes[0].y - 6, boxes[2].y + boxes[2].h + 6, sProg)
-      const grad = pen.createLinearGradient(0, sy - 26, 0, sy + 6)
-      grad.addColorStop(0, rgba(MARK, 0))
-      grad.addColorStop(0.75, rgba(MARK, 0.48 * fadeOut))
-      grad.addColorStop(1, rgba(DEEP, 0.9 * fadeOut))
-      pen.fillStyle = grad
-      pen.fillRect(x + 8, Math.max(y + 30, sy - 26), w - 16, Math.min(32, sy + 6 - Math.max(y + 30, sy - 26)))
-      pen.fillStyle = rgba(DEEP, 0.95 * fadeOut)
-      pen.fillRect(x + 8, sy + 4, w - 16, 2.5)
+      // 하단 다음 장 연결 질문
+      pen.save()
+      pen.globalAlpha *= pBridge
+      sheet(pen, sx + 18, sy + 334, sw - 36, 46, { r: 10, fill: MINT, stroke: rgb(TEAL_TXT, 0.7) })
+      text(pen, sx + sw / 2, sy + 357, '원문에서 근거를 못 찾은 문장은 어떻게 표시하고, 모델이 답을 멈추도록 훈련할 수 있을까?', {
+        size: 11.6, weight: 700, align: 'center', color: TEAL_TXT,
+      })
+      pen.restore()
+    } else {
+      // 모바일 3막
+      const cx = sx + 10
+      const cw = sw - 20
+      sheet(pen, cx, sy + 10, cw, 142, { r: 9 })
+      text(pen, cx + cw / 2, sy + 28, '오류 한 줄의 판단 연쇄', { size: 11.8, weight: 700, align: 'center', color: AMBER_TXT })
+      art(pen, 'verify', cx + 44, sy + 90, 56)
+
+      pen.save()
+      pen.globalAlpha *= pChain
+      const mSteps = [
+        { label: '1. 그럴듯한 오답 1줄 생성', fill: ROSE, col: CORAL_TXT, y: sy + 44 },
+        { label: '2. 보고서의 첫 가설로 채택', fill: CREAM, col: AMBER_TXT, y: sy + 78 },
+        { label: '3. 대안 검토 약화와 판단 왜곡', fill: T_MODEL, col: NAVY, y: sy + 112 },
+      ]
+      mSteps.forEach((st) => {
+        round(pen, cx + 84, st.y, cw - 96, 26, 6, st.fill, rgb(st.col, 0.65), 1.1)
+        text(pen, cx + 84 + (cw - 96) / 2, st.y + 13, st.label, { size: 11, weight: 700, align: 'center', color: st.col })
+      })
+      pen.restore()
+
+      // 중앙 그래프 카드
+      sheet(pen, cx, sy + 162, cw, 298, { r: 9, glow: pBar2, glowColor: AMBER })
+      text(pen, cx + cw / 2, sy + 181, '의사 44명 무작위 시험 (264건)', { size: 11.8, weight: 700, align: 'center', color: NAVY })
+      text(pen, cx + cw / 2, sy + 198, '두 집단 모두 ChatGPT-4o 조언 제공', { size: 11, align: 'center', color: SOFT })
+
+      const bx = cx + 86
+      const bw = 148
+      const valX = bx + bw + 8
+      const axisY = sy + 408
+      const mPairs = [
+        { title: '복합 진단 추론', adj: '보정 −14.0%포인트', hi: 84.9, lo: 73.3, top: sy + 224, prog: pBar1 },
+        { title: '최우선 진단 정확도', adj: '보정 −18.3%포인트', hi: 90.5, lo: 76.1, top: sy + 318, prog: pBar2 },
+      ]
+      mPairs.forEach((pr, pidx) => {
+        ;[0, 50, 100].forEach((v) => {
+          const gx = bx + (bw * v) / 100
+          pen.strokeStyle = v === 0 ? '#64748b' : '#e2e8f0'
+          pen.lineWidth = v === 0 ? 1.2 : 1
+          pen.beginPath(); pen.moveTo(gx, pr.top + 13); pen.lineTo(gx, pr.top + 66); pen.stroke()
+          if (pidx === 1) text(pen, gx, axisY + 12, `${v}%`, { size: 11, align: 'center', color: SOFT })
+        })
+      })
+      mPairs.forEach((pr) => {
+        text(pen, cx + 12, pr.top, pr.title, { size: 11.2, weight: 700, color: NAVY })
+        round(pen, cx + cw - 134, pr.top - 10, 122, 20, 10, CREAM, rgb(AMBER_TXT, 0.7), 1)
+        text(pen, cx + cw - 73, pr.top, pr.adj, { size: 11, weight: 700, align: 'center', color: AMBER_TXT })
+
+        const wHi = bw * (pr.hi / 100) * pr.prog
+        text(pen, bx - 6, pr.top + 26, '오류 없음', { size: 11, weight: 600, align: 'right', color: NAVY })
+        round(pen, bx, pr.top + 16, Math.max(2, wHi), 19, 4, NAVY2)
+        if (pr.prog > 0.2) text(pen, valX, pr.top + 26, `${pr.hi.toFixed(1)}%`, { size: 11, weight: 700, color: NAVY })
+
+        const wLo = bw * (pr.lo / 100) * pr.prog
+        text(pen, bx - 6, pr.top + 52, '오류 섞임', { size: 11, weight: 600, align: 'right', color: CORAL_TXT })
+        round(pen, bx, pr.top + 42, Math.max(2, wLo), 19, 4, CORAL)
+        if (pr.prog > 0.2) text(pen, valX, pr.top + 52, `${pr.lo.toFixed(1)}%`, { size: 11, weight: 700, color: CORAL_TXT })
+      })
+
+      text(pen, cx + cw / 2, sy + 442, '관측값 차이와 보정 차이를 구분해 읽는다', { size: 11, align: 'center', color: SOFT })
+
+      // 하단 연결 질문
+      pen.save()
+      pen.globalAlpha *= pBridge
+      sheet(pen, cx, sy + 470, cw, 62, { r: 9, fill: MINT, stroke: rgb(TEAL_TXT, 0.7) })
+      text(pen, cx + cw / 2, sy + 492, '근거를 못 찾은 문장은 어떻게 표시하고,', { size: 11.2, weight: 700, align: 'center', color: TEAL_TXT })
+      text(pen, cx + cw / 2, sy + 512, '답을 멈추도록 훈련할 수 있을까?', { size: 11.2, weight: 700, align: 'center', color: TEAL_TXT })
+      pen.restore()
     }
-    pen.restore()
   }
 
-  function drawPubMed(pen, time, view) {
-    const { pub, ans, narrow } = P
-    const { L } = view
-    const come = phase(time, PUBMED_IN[0], PUBMED_IN[1])
-    if (come <= 0) return
-    const { x, y, w, h } = pub
-
-    txt(pen, x + 2, y - 9, L('PubMed 원문 대조', 'PubMed primary source'), come, {
-      size: narrow ? 12 : 12.5,
-      weight: 600,
-      color: TEAL,
-    })
-
-    pen.save()
-    pen.globalAlpha = come
-    const dx = narrow ? 0 : 18 * (1 - come)
-    const dy = narrow ? 14 * (1 - come) : 0
-    paper(pen, x + dx, y + dy, w, h, 7, 13)
-
-    // 학술 원문 머리말
-    const px = x + dx
-    const py = y + dy
-    pen.fillStyle = rgba(TEAL, 0.1)
-    pen.beginPath()
-    pen.roundRect(px, py, w, 30, [7, 7, 0, 0])
-    pen.fill()
-    txt(pen, px + 12, py + 19, 'PubMed / ClinVar', 0.95, { size: 12, weight: 700, font: SERIF, color: TEAL })
-
-    // 원문 대조 항목 3칸
-    const rowH = narrow ? 40 : 70
-    const startY = py + 38
-    const checks = [
-      {
-        hit: HIT1, hue: GREEN,
-        title: 'EGFR p.A289V (Val)',
-        detail: L('세포외 도메인 변이 일치', 'Ectodomain variant matched'),
-      },
-      {
-        hit: HIT2, hue: DEEP,
-        title: L('기능 해석 근거', 'Functional note'),
-        detail: L('실험 조건 추가 확인 필요', 'Needs assay context review'),
-      },
-      {
-        hit: HIT3, hue: CORAL,
-        title: 'DOI: 404 Not Found',
-        detail: L('A289D(Asp) ≠ A289V(Val)', 'A289D (Asp) ≠ A289V (Val)'),
-      },
-    ]
-
-    const ansBoxes = sentenceGeometry()
-
-    checks.forEach((ck, i) => {
-      const cy = startY + i * (rowH + 8)
-      const hit = phase(time, ck.hit - 0.15, ck.hit + 0.45)
-      const glow = phase(time, ck.hit - 0.2, ck.hit + 0.15) * (1 - phase(time, ck.hit + 0.9, ck.hit + 1.5))
-
-      if (glow > 0) {
-        pen.fillStyle = rgba(MARK, 0.55 * glow)
-        pen.beginPath()
-        pen.roundRect(px + 8, cy - 3, w - 16, rowH + 6, 7)
-        pen.fill()
-      }
-      pen.fillStyle = hit > 0 ? rgba(ck.hue, 0.1 * hit) : rgba(INK, 0.03)
-      pen.beginPath()
-      pen.roundRect(px + 10, cy, w - 20, rowH, 5)
-      pen.fill()
-      pen.strokeStyle = hit > 0 ? rgba(ck.hue, 0.7 * hit) : rgba(INK, 0.15)
-      pen.lineWidth = hit > 0 ? 1.2 : 0.8
-      pen.stroke()
-
-      if (narrow) {
-        txt(pen, px + 18, cy + 17, ck.title, 0.95, { size: 11.5, weight: 600, font: i === 1 ? P.font : MONO, color: hit > 0 ? ck.hue : INK })
-        txt(pen, px + 18, cy + 34, ck.detail, 0.9, { size: 11, color: INK })
-      } else {
-        // 논문 줄 장식
-        pen.fillStyle = rgba(INK, 0.14)
-        pen.fillRect(px + 18, cy + 12, w - 56, 2.5)
-        txt(pen, px + 18, cy + 33, ck.title, 0.98, { size: 12, weight: 600, font: i === 1 ? P.font : MONO, color: hit > 0 ? ck.hue : INK })
-        txt(pen, px + 18, cy + 54, ck.detail, 0.92, { size: 11.5, color: INK })
-      }
-
-      // 대조 연결선(답변 문장 <-> PubMed 원문 항목)
-      if (!narrow && hit > 0) {
-        const ab = ansBoxes[i]
-        const ax = ans.x + ans.w
-        const ay = ab.y + ab.h / 2
-        const bx = px
-        const by = cy + rowH / 2
-        pen.save()
-        pen.strokeStyle = rgba(glow > 0.1 ? DEEP : ck.hue, 0.85 * hit)
-        pen.lineWidth = glow > 0.1 ? 3 : 1.6
-        pen.setLineDash([4, 3])
-        pen.beginPath()
-        pen.moveTo(ax, ay)
-        pen.lineTo(mix(ax, bx, hit), mix(ay, by, hit))
-        pen.stroke()
-        pen.setLineDash([])
-        pen.fillStyle = rgba(ck.hue, hit)
-        pen.beginPath()
-        pen.arc(bx, by, 3.2, 0, Math.PI * 2)
-        pen.fill()
-        pen.restore()
-      }
-    })
-    pen.restore()
-  }
-
-  function paint(pen, time, view) {
+  function paint(pen, time) {
     const { W, H } = P
-    pen.globalAlpha = 1
-    pen.globalCompositeOperation = 'source-over'
-    pen.textBaseline = 'alphabetic'
-    pen.fillStyle = '#e9eeee'
+    pen.fillStyle = '#ffffff'
     pen.fillRect(0, 0, W, H)
 
-    drawQuery(pen, time, view)
-    drawMemory(pen, time, view)
-    drawAnswer(pen, time, view)
-    drawPubMed(pen, time, view)
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    paintTabs(pen, time)
+    paintStageBg(pen, cur)
+
+    const a = [
+      1 - phase(time, CUT1 - 0.35, CUT1 + 0.1),
+      phase(time, CUT1 - 0.1, CUT1 + 0.35) * (1 - phase(time, CUT2 - 0.35, CUT2 + 0.1)),
+      phase(time, CUT2 - 0.1, CUT2 + 0.35),
+    ]
+    const drawers = [drawAct1, drawAct2, drawAct3]
+    pen.save()
+    const [x, y, w, h] = P.stage
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.clip()
+    drawers.forEach((fn, i) => {
+      if (a[i] <= 0.004) return
+      pen.save()
+      pen.globalAlpha = a[i]
+      fn(pen, time)
+      pen.restore()
+    })
+    pen.restore()
+
+    pen.strokeStyle = '#d4dfe1'
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.stroke()
   }
 
   conceptAnimation({
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 672] : [722, 478]),
-    setup(view) {
-      setup(view)
-    },
+    size: ({ narrow }) => (narrow ? [350, 604] : [722, 458]),
+    setup,
     paint,
-    caption(time, { L }) {
-      if (time < S1_TYPE[0]) return L('질문이 신경망의 매개변수 기억에 들어가면 드물게 학습된 변이와 DOI 정보가 흐릿한 가중치 흔적으로 떠오른다.', 'The query enters parametric memory, where rare variant and DOI details remain only as faint weight traces.')
-      if (time < PUBMED_IN[0]) return L('빈 기억 구간을 확률 높은 글자들이 매끄럽게 메워 사실과 해석, 틀린 변이 표기와 가짜 DOI가 같은 문체로 출력된다.', 'High-probability tokens fill the gaps smoothly, outputting fact, interpretation, a wrong variant, and a fake DOI in the same fluent tone.')
-      if (time < HIT1) return L('오른쪽에 PubMed 원문을 펼쳐 두고 노란 스캔 막대가 답변의 세 문장을 위에서 아래로 훑는다.', 'A PubMed source opens alongside the answer while a yellow scan bar sweeps through the three sentences.')
-      if (time < HIT3) return L('원문과 일치하는 첫 문장은 초록으로 확정하고 추가 확인이 필요한 해석 문장은 노랑으로 표시한다.', 'The sentence matching the source turns green, while the interpretive sentence is marked yellow for review.')
-      return L('확인되지 않은 DOI와 A289D 오기는 빨강으로 차단하며 세 색으로 나누어 읽으면 유창한 환각을 걸러 낼 수 있다.', 'The unverified DOI and A289D error are flagged red and blocked, catching fluent hallucinations through three-color checking.')
+    caption(time) {
+      if (time < CUT1) {
+        return '데이터베이스는 지정 칸에서 기록을 꺼내고 없는 항목은 비워 두지만, 고정된 매개변수 기억은 빈칸에서도 확률적으로 다음 토큰을 이어 쓴다.'
+      }
+      if (time < CUT2) {
+        return '실제 평가에서 변이 한 글자 혼동, 의무기록 부정 뒤바뀜, 질문 불일치와 원자료 오판이 반복되므로 개별 항목의 원문 대조가 필수다.'
+      }
+      return '오류가 섞인 AI 조언은 교육받은 의사 44명의 진단 점수도 크게 떨어뜨렸으며, 이제 근거가 부족할 때 답을 멈추는 훈련을 살펴볼 차례다.'
     },
-    alt: ({ L }) =>
-      L(
-        'EGFR A289V 원문과 DOI를 묻는 질문이 신경망 매개변수 기억에 들어가자 흐릿한 기억 사이를 확률 높은 글자들이 메워 세 문장 답변을 만든다. 이어서 PubMed 원문이 펼쳐지고 노란 스캔 막대가 세 문장을 대조해 1문장은 초록 원문 일치, 2문장은 노랑 해석 검토, 3문장은 빨강 미확인 DOI 및 A289D 오류 차단으로 구분한다.',
-        'A query for the EGFR A289V paper and DOI enters neural parametric memory, where high-probability tokens bridge faint traces into three fluent sentences. A PubMed source then opens and a yellow scan bar classifies them into green verified, yellow review, and red blocked fake DOI with A289D error.'
-      ),
+    alt: () => '데이터베이스 조회 대 매개변수 생성, 변이 환각, 그리고 자동화 편향',
   })
 })()
 </script>
