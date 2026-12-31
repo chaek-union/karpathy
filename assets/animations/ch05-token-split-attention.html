@@ -3,521 +3,613 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>토큰 분할 방식과 트랜스포머 어텐션 가중치</title>
+<title>임베딩 초기 좌표, 앞선 단서 어텐션 분기, 그리고 다음 후보와 인과의 경계</title>
 </head>
 <body>
-<noscript><img src="ch05-token-split-attention.png" alt="strawberry의 BPE 분할, DNA 서열의 세 가지 토큰화 방식, 그리고 문장 토큰 여섯 개 사이의 어텐션 가중치 곡선" style="width:100%"></noscript>
+<noscript><img src="ch05-token-split-attention.png" alt="1막에서는 현미경 사진 속의 cell과 계산표에서 비어 있는 cell이 모두 같은 o200k_base 번호 4206으로 출발해 임베딩 표의 똑같은 초기 좌표 행을 꺼냅니다. 2막에서는 앞선 단서만 참고하는 어텐션으로 두 문장의 cell 좌표가 생물학 문맥과 표 문맥으로 갈라집니다. 3막에서는 달라진 좌표가 막과 핵 대 행과 열로 다음 토큰 후보를 바꾸며, Geneformer 어텐션 AUROC 0.704와 단순 상관 0.703 비교를 통해 높은 어텐션이 인과 증명이 아님을 보입니다." style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="ch07-attn-parts.js"></script>
 <script>
 /*
- * 5장. 텍스트 BPE 분할, DNA 서열 분할 비교, 트랜스포머 어텐션 가중치.
+ * 7장. 임베딩 초기 좌표 조회, 앞선 단서 어텐션 분기, 다음 후보 변환과 인과의 경계.
  *
- * 전반부 왼쪽: strawberry가 BPE 조각 straw, berry 두 개로 묶여 내부 r 개수를 세지 못하는 모습.
- * 전반부 오른쪽: DNA 서열 A T G C T A G G C가 단일 염기(9개), 3염기 코돈(3개), BPE 조각(2개)으로 다르게 분할됨.
- * 후반부 하단: TP53 유전자가 손상되면 세포는 분열을 멈춘다 여섯 토큰 중 멈춘다에서 앞 토큰들로
- * 어텐션 가중치 곡선(손상되면 0.46, TP53 0.31, 분열을 0.14, 세포는 0.09)이 굵기 차이를 두고 자라난다.
+ * 한 번에 한 막만 무대 전체를 쓴다.
+ * 1막: 두 문장 끝의 ' cell'이 같은 o200k_base 번호 4206으로 임베딩 표의 같은 초기 행을 조회 (인접 4207 ' light'는 무관).
+ * 2막: 앞선 토큰만 참고하는 어텐션(단어 단위 설명용 예시, 합 = 1.00)이 두 문장의 cell 좌표를 생물학과 표로 분리.
+ * 3막: 달라진 문맥 좌표가 다음 토큰 확률(막/핵 대 행/열)을 바꾸고, K562 Geneformer 어텐션 0.704 대 단순 상관 0.703으로 인과 경계 제시.
+ * 현미경, 계산표, 세포, 연구자는 ch07-attn-parts.js의 벡터 그림이다.
  */
 (() => {
   const { clamp, mix, phase } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const JADE = [58, 142, 128]
-  const PLUM = [150, 112, 168]
-  const BASE = { A: [58, 142, 128], C: [92, 126, 178], G: [214, 150, 20], T: [214, 106, 84] }
-  const MONO = 'ui-monospace, Menlo, Consolas, monospace'
-  const rgba = ([r, g, b], a = 1) => `rgba(${r},${g},${b},${a})`
+  const END = 32.0
+  const CUT1 = 10.5
+  const CUT2 = 21.5
 
-  const WORD = [...'strawberry']
-  const R_POS = [2, 7, 8]
-  const DNA = [...'ATGCTAGGC'] // 9 bases
-  const TOKENS_KO = ['TP53', '유전자가', '손상되면', '세포는', '분열을', '멈춘다']
-  const TOKENS_EN = ['TP53', 'gene', 'damaged', 'cell', 'division', 'halts']
+  const WHITE = [255, 255, 255]
+  const INK = [34, 48, 78]
+  const DARK_INK = [15, 23, 42]
+  const SOFT = [92, 106, 136]
+  const SLATE_DARK = [64, 78, 106]
+  const NAVY = [34, 51, 92]
+  const NAVY2 = [60, 84, 136]
+  const BLUE = [84, 124, 190]
+  const PALE = [201, 217, 238]
+  const TEAL = [0, 160, 135]
+  const TEAL_TXT = [12, 108, 92]
+  const MINT = [212, 239, 233]
+  const AMBER = [230, 159, 0]
+  const AMBER_TXT = [132, 76, 4]
+  const CREAM = [252, 233, 184]
+  const ACT_COL = [NAVY2, TEAL_TXT, AMBER_TXT]
+  const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
 
-  // 어텐션 연결 목록 (멈춘다 idx=5에서 앞 토큰으로)
-  // 합: 0.46 + 0.31 + 0.14 + 0.09 = 1.00
-  // 각 곡선의 정점 높이와 도착 x 오프셋을 분리해 곡선과 숫자 이름표가 겹치지 않게 한다.
-  const ARCS = [
-    { target: 4, w: 0.14, color: BLUE, start: 19.6, dur: 1.6, hW: 28, hN: 24, offW: -22, offN: -12 },
-    { target: 3, w: 0.09, color: PLUM, start: 21.1, dur: 1.6, hW: 58, hN: 50, offW: -8, offN: -4 },
-    { target: 2, w: 0.46, color: TEAL, start: 22.6, dur: 1.9, hW: 90, hN: 78, offW: 8, offN: 4 },
-    { target: 0, w: 0.31, color: CORAL, start: 24.4, dur: 2.0, hW: 122, hN: 108, offW: 22, offN: 12 },
-  ]
+  const rgb = (c, a = 1) => `rgba(${c.map(Math.round).join(',')},${a})`
+  const tint = (c, d, k) => c.map((v, i) => v + (d[i] - v) * k)
 
-  const END = 32
   let P
 
-  function setup(view) {
-    const { narrow } = view
-    if (narrow) {
-      P = {
-        W: 350,
-        H: 656,
-        narrow: true,
-        font: view.font,
-        cardText: { x: 10, y: 10, w: 330, h: 170 },
-        cardDna: { x: 10, y: 190, w: 330, h: 194 },
-        cardAttn: { x: 10, y: 394, w: 330, h: 252 },
-      }
-    } else {
-      P = {
-        W: 722,
-        H: 476,
-        narrow: false,
-        font: view.font,
-        cardText: { x: 14, y: 12, w: 306, h: 198 },
-        cardDna: { x: 332, y: 12, w: 376, h: 198 },
-        cardAttn: { x: 14, y: 222, w: 694, h: 242 },
-      }
+  /* ---- 벡터 그림 캐시 ---- */
+  const paths = {}
+  let cache = {}
+  function sprite(name, w, dense) {
+    const [aw, ah, list] = ATTN_ART[name]
+    const px = Math.max(8, Math.ceil((w * dense) / 4) * 4)
+    const key = `${name}|${px}`
+    if (cache[key]) return cache[key]
+    paths[name] ??= list.map(([fill, line, d]) => [fill, line, new Path2D(d)])
+    const c = document.createElement('canvas')
+    c.width = px
+    c.height = Math.ceil((px * ah) / aw)
+    const p = c.getContext('2d')
+    p.scale(px / aw, px / aw)
+    p.lineWidth = 7
+    p.lineJoin = 'round'
+    for (const [fill, line, path] of paths[name]) {
+      if (fill) { p.fillStyle = fill; p.fill(path) }
+      if (line) { p.strokeStyle = line; p.stroke(path) }
     }
+    return (cache[key] = c)
   }
-
-  function paper(pen, { x, y, w, h }, r = 8) {
+  const ratio = (name) => ATTN_ART[name][1] / ATTN_ART[name][0]
+  function art(pen, name, x, y, w, { alpha = 1 } = {}) {
+    if (alpha <= 0.004 || w <= 0.5) return
+    const h = w * ratio(name)
     pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.18)'
-    pen.shadowBlur = 11
-    pen.shadowOffsetY = 2.5
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, r)
-    pen.fill()
+    pen.globalAlpha *= alpha
+    pen.drawImage(sprite(name, w, P.dense), x - w / 2, y - h / 2, w, h)
     pen.restore()
-    pen.strokeStyle = 'rgba(38,56,58,0.14)'
-    pen.lineWidth = 0.8
+  }
+
+  /* ---- 기본 도형 ---- */
+  function text(pen, x, y, str, { size = 12, weight = 400, align = 'left', color = INK, font = P.font, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${font}`
+    pen.textAlign = align
+    pen.textBaseline = 'middle'
+    pen.fillStyle = rgb(color, alpha)
+    pen.fillText(str, x, y + 0.5)
+  }
+  function round(pen, x, y, w, h, r, fill, stroke, lw = 1) {
     pen.beginPath()
     pen.roundRect(x, y, w, h, r)
+    if (fill) { pen.fillStyle = fill; pen.fill() }
+    if (stroke) { pen.strokeStyle = stroke; pen.lineWidth = lw; pen.stroke() }
+  }
+  function sheet(pen, x, y, w, h, { r = 10, fill = '#fff', stroke = '#dce4ec', glow = 0, glowColor = NAVY2 } = {}) {
+    pen.save()
+    pen.shadowColor = glow > 0.02 ? rgb(glowColor, 0.22 * glow) : 'rgba(34,48,78,0.09)'
+    pen.shadowBlur = glow > 0.02 ? 14 : 9
+    pen.shadowOffsetY = glow > 0.02 ? 3 : 2.5
+    round(pen, x, y, w, h, r, fill)
+    pen.restore()
+    round(pen, x, y, w, h, r, null, glow > 0.02 ? rgb(glowColor, 0.65) : stroke, glow > 0.02 ? 1.5 : 1)
+  }
+  function pill(pen, x, y, w, h, label, { fill = PALE, color = INK, size = 11.5, weight = 600, stroke = null, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    round(pen, x, y, w, h, h / 2, Array.isArray(fill) ? rgb(fill) : fill, stroke ? (Array.isArray(stroke) ? rgb(stroke) : stroke) : null, 1.1)
+    text(pen, x + w / 2, y + h / 2, label, { size, weight, align: 'center', color })
+    pen.restore()
+  }
+  function thread(pen, x1, y1, x2, y2, color, { alpha = 1, dash = null, width = 1.6 } = {}) {
+    if (alpha <= 0.004) return
+    const mx = (x1 + x2) / 2
+    pen.save()
+    pen.strokeStyle = rgb(color, alpha)
+    pen.lineWidth = width
+    pen.lineCap = 'round'
+    if (dash) pen.setLineDash(dash)
+    pen.beginPath()
+    pen.moveTo(x1, y1)
+    pen.bezierCurveTo(mx, y1, mx, y2, x2, y2)
     pen.stroke()
+    pen.restore()
   }
-
-  function text(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font, halo = false } = {}) {
-    if (alpha <= 0.01) return
-    pen.font = `${weight} ${size}px ${font}`
-    pen.textAlign = align
-    if (halo) {
-      pen.lineWidth = 4
-      pen.lineJoin = 'round'
-      pen.strokeStyle = `rgba(255,255,255,${0.95 * alpha})`
-      pen.strokeText(str, x, y)
-    }
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
+  function bezPt(x1, y1, x2, y2, t) {
+    const mx = (x1 + x2) / 2
+    const u = 1 - t
+    const x = u * u * u * x1 + 3 * u * u * t * mx + 3 * u * t * t * mx + t * t * t * x2
+    const y = u * u * u * y1 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y2
+    return [x, y]
   }
-
-  function drawTextCard(pen, time, view) {
-    const c = P.cardText
-    const L = view.L
-    paper(pen, c)
-    text(pen, c.x + 16, c.y + 24, L('텍스트 BPE 토큰화', 'Text BPE tokenization'), 1, { size: 12.5, weight: 600, color: TEAL })
-
-    // 윗줄: 사람이 보는 10글자 strawberry
-    const tileW = P.narrow ? 24 : 23
-    const tileH = 26
-    const tileGap = 3
-    const totalW = WORD.length * tileW + (WORD.length - 1) * tileGap
-    const x0 = c.x + (c.w - totalW) / 2
-    const yTop = c.y + (P.narrow ? 52 : 54)
-    const humanScan = phase(time, 0.8, 3.0)
-
-    text(pen, x0, yTop - 7, L('사람이 읽는 철자 (r = 3개)', 'Human letters (3 r\'s)'), 0.78, { size: 11, weight: 600 })
-
-    WORD.forEach((ch, i) => {
-      const tx = x0 + i * (tileW + tileGap)
-      const isR = R_POS.includes(i)
-      const reached = humanScan * WORD.length > i + 0.2
-      const active = Math.exp(-(((humanScan * WORD.length - (i + 0.5)) / 0.8) ** 2)) * (time < 3.5 ? 1 : 0)
-      if (active > 0.1) {
-        pen.fillStyle = rgba(MARK, 0.75 * active)
-        pen.beginPath()
-        pen.roundRect(tx - 2.5, yTop - 2.5, tileW + 5, tileH + 5, 5)
-        pen.fill()
-      }
-      pen.fillStyle = isR && reached ? rgba(CORAL, 0.16) : '#f4f7f7'
-      pen.strokeStyle = isR && reached ? rgba(CORAL, 0.9) : rgba(INK, 0.22)
-      pen.lineWidth = isR && reached ? 1.5 : 0.9
+  function comet(pen, x1, y1, x2, y2, t, color) {
+    if (t <= 0.01 || t >= 0.99) return
+    for (let k = 6; k >= 0; k--) {
+      const tk = clamp(t - k * 0.025, 0, 1)
+      const [px, py] = bezPt(x1, y1, x2, y2, tk)
+      const rad = k === 0 ? 4.2 : 3.2 - k * 0.35
+      pen.fillStyle = rgb(color, k === 0 ? 0.95 : (1 - k / 7) * 0.35)
       pen.beginPath()
-      pen.roundRect(tx, yTop, tileW, tileH, 4)
+      pen.arc(px, py, Math.max(1, rad), 0, Math.PI * 2)
       pen.fill()
-      pen.stroke()
-      text(pen, tx + tileW / 2, yTop + 17.5, ch, 1, {
-        size: 13,
-        weight: isR ? 700 : 600,
-        align: 'center',
-        color: isR && reached ? CORAL : INK,
-        font: MONO,
-      })
-    })
-
-    // 병합 화살표
-    const mergeT = phase(time, 3.6, 5.4)
-    const yBot = c.y + (P.narrow ? 111 : 124)
-    if (mergeT > 0.02) {
-      const midX = c.x + c.w / 2
-      pen.save()
-      pen.globalAlpha = mergeT
-      pen.strokeStyle = rgba(TEAL, 0.55)
-      pen.lineWidth = 1.6
-      pen.beginPath()
-      pen.moveTo(midX, yTop + tileH + 5)
-      pen.lineTo(midX, yBot - 15)
-      pen.stroke()
-      pen.fillStyle = rgba(TEAL, 0.75)
-      pen.beginPath()
-      pen.moveTo(midX, yBot - 10)
-      pen.lineTo(midX - 5, yBot - 18)
-      pen.lineTo(midX + 5, yBot - 18)
-      pen.closePath()
-      pen.fill()
-      text(pen, midX + 10, (yTop + tileH + yBot - 12) / 2 + 4, L('BPE 병합', 'BPE merge'), 0.8, { size: 11, weight: 600, color: TEAL })
-      pen.restore()
     }
-
-    // 아랫줄: 모델이 보는 BPE 2조각 (straw, berry) — 글자 타일이 실제로 모여 덩어리로 합쳐짐
-    if (mergeT > 0.01) {
-      const boxH = 34
-      const w1 = 104
-      const w2 = 104
-      const bx1 = c.x + c.w / 2 - w1 - 8
-      const bx2 = c.x + c.w / 2 + 8
-      const scanModel = phase(time, 5.6, 7.6)
-      const g1 = time >= 5.6 && time < 7.8 ? Math.exp(-(((scanModel - 0.28) / 0.18) ** 2)) : 0
-      const g2 = time >= 5.6 && time < 7.8 ? Math.exp(-(((scanModel - 0.74) / 0.18) ** 2)) : 0
-
-      const drawBpe = (bx, bw, tok, idStr, accent, glow) => {
-        pen.save()
-        pen.globalAlpha = mergeT
-        const dy = (1 - mergeT) * -28
-        if (glow > 0.05) {
-          pen.fillStyle = rgba(MARK, 0.75 * glow)
-          pen.beginPath()
-          pen.roundRect(bx - 4, yBot + dy - 4, bw + 8, boxH + 8, 8)
-          pen.fill()
-        }
-        pen.fillStyle = rgba(accent, 0.14)
-        pen.strokeStyle = rgba(accent, 0.85)
-        pen.lineWidth = 1.6
-        pen.beginPath()
-        pen.roundRect(bx, yBot + dy, bw, boxH, 6)
-        pen.fill()
-        pen.stroke()
-        text(pen, bx + bw / 2, yBot + dy + 16, tok, 1, { size: 13.5, weight: 700, align: 'center', color: accent, font: MONO })
-        text(pen, bx + bw / 2, yBot + dy + 30, idStr, 0.8, { size: 11, weight: 600, align: 'center', color: INK, font: MONO })
-        pen.restore()
-      }
-      drawBpe(bx1, w1, 'straw', 'ID #3019', BLUE, g1)
-      drawBpe(bx2, w2, 'berry', 'ID #1428', TEAL, g2)
-
-      // 하단 안내: 모델은 2개 덩어리로만 받아 철자 수 세기 실패
-      const failA = phase(time, 6.8, 7.6)
-      text(pen, c.x + c.w / 2, c.y + c.h - (P.narrow ? 10 : 14), L('2개 번호표로 입력 -> 내부 r 수 계산 실패', 'Entered as 2 IDs -> counting r fails'), 0.88 * failA, {
+  }
+  function vecCells(pen, x, y, vals, cw, ch, baseColor, alpha = 1) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    const deepColor = baseColor.map((c) => Math.round(c * 0.72))
+    vals.forEach((v, i) => {
+      const high = v > 0.68
+      const fill = high
+        ? tint(WHITE, deepColor, clamp(0.84 + ((v - 0.68) / 0.32) * 0.16, 0.84, 1.0))
+        : tint(WHITE, baseColor, clamp(0.08 + (v / 0.68) * 0.4, 0.08, 0.48))
+      round(pen, x + i * (cw + 3), y, cw, ch, 4, rgb(fill), rgb(baseColor, 0.72), 1)
+      text(pen, x + i * (cw + 3) + cw / 2, y + ch / 2, v.toFixed(2), {
         size: 11,
         weight: 600,
         align: 'center',
-        color: CORAL,
+        color: high ? WHITE : DARK_INK,
+        font: MONO,
       })
+    })
+    pen.restore()
+  }
+
+  function setup(view) {
+    const narrow = view.narrow
+    const W = narrow ? 350 : 722
+    const H = narrow ? 604 : 458
+    P = {
+      W, H, narrow, font: view.font, dense: Math.max(2, window.devicePixelRatio || 2),
+      tabs: narrow ? [12, 10, 326, 30] : [14, 12, 694, 32],
+      stage: narrow ? [12, 48, 326, 544] : [14, 52, 694, 394],
     }
   }
 
-  function drawDnaCard(pen, time, view) {
-    const c = P.cardDna
-    const L = view.L
-    paper(pen, c)
-    text(pen, c.x + 16, c.y + 24, L('DNA 서열 분할 방식 (A T G C T A G G C)', 'DNA tokenization (A T G C T A G G C)'), 1, { size: 12.5, weight: 600, color: TEAL })
-
-    // 3가지 분할: 단일 염기 (9개), 3염기 코돈 (3개), BPE 조각 (2개)
-    const modes = [
-      { label: L('단일 염기 (9개)', 'Single base (9)'), groups: [[0], [1], [2], [3], [4], [5], [6], [7], [8]], t0: 8.2, t1: 10.4, accent: JADE },
-      { label: L('3염기 코돈 (3개)', '3-base codon (3)'), groups: [[0, 1, 2], [3, 4, 5], [6, 7, 8]], t0: 10.8, t1: 13.2, accent: BLUE },
-      { label: L('BPE 조각 (2개)', 'BPE chunks (2)'), groups: [[0, 1, 2, 3, 4], [5, 6, 7, 8]], t0: 13.6, t1: 16.0, accent: PLUM },
-    ]
-
-    modes.forEach((m, rowIdx) => {
-      const come = phase(time, m.t0, m.t0 + 0.7)
-      const split = phase(time, m.t0 + 0.5, m.t1)
-      const scanGlow = time >= m.t0 && time < m.t1 + 0.6 ? Math.sin(Math.PI * clamp((time - m.t0) / (m.t1 - m.t0 + 0.5))) : 0
-
-      if (P.narrow) {
-        const yLabel = c.y + 46 + rowIdx * 52
-        const yRow = yLabel + 6
-        text(pen, c.x + 16, yLabel, m.label, Math.max(0.25, come), { size: 11.5, weight: 600, color: come > 0.2 ? m.accent : INK })
-        const chipW = 22
-        const chipH = 22
-        const innerGap = 2.5
-        const grpGap = mix(innerGap, 12, split)
-        // 전체 폭 계산
-        const total = DNA.length * chipW + (DNA.length - m.groups.length) * innerGap + (m.groups.length - 1) * grpGap
-        let curX = c.x + (c.w - total) / 2
-        m.groups.forEach((grp) => {
-          const gx0 = curX
-          const gw = grp.length * chipW + (grp.length - 1) * innerGap
-          if (split > 0.05) {
-            if (scanGlow > 0.1) {
-              pen.fillStyle = rgba(MARK, 0.5 * scanGlow)
-              pen.beginPath()
-              pen.roundRect(gx0 - 4, yRow - 4, gw + 8, chipH + 8, 6)
-              pen.fill()
-            }
-            pen.fillStyle = rgba(m.accent, 0.1 * split)
-            pen.strokeStyle = rgba(m.accent, 0.8 * split)
-            pen.lineWidth = 1.4
-            pen.beginPath()
-            pen.roundRect(gx0 - 2.5, yRow - 2.5, gw + 5, chipH + 5, 5)
-            pen.fill()
-            pen.stroke()
-          }
-          grp.forEach((bi, k) => {
-            const bx = gx0 + k * (chipW + innerGap)
-            pen.fillStyle = rgba(BASE[DNA[bi]], Math.max(0.2, come))
-            pen.beginPath()
-            pen.roundRect(bx, yRow, chipW, chipH, 3.5)
-            pen.fill()
-            text(pen, bx + chipW / 2, yRow + 15.5, DNA[bi], Math.max(0.2, come), { size: 12, weight: 700, align: 'center', color: [255, 255, 255], font: MONO })
-          })
-          curX += gw + grpGap
-        })
-      } else {
-        // 넓은 화면: 왼쪽 라벨 + 오른쪽 분할 칩들
-        const yRow = c.y + 49 + rowIdx * 50
-        text(pen, c.x + 16, yRow + 16, m.label, Math.max(0.25, come), { size: 11.5, weight: 600, color: come > 0.2 ? m.accent : INK })
-        const chipW = 20
-        const chipH = 24
-        const innerGap = rowIdx === 0 ? 4.5 : 2
-        const grpGap = rowIdx === 0 ? 4.5 : mix(3, 13, split)
-        const baseAreaX = c.x + 124
-        const baseAreaW = c.w - 138
-        const total = DNA.length * chipW + (DNA.length - m.groups.length) * innerGap + (m.groups.length - 1) * grpGap
-        let curX = baseAreaX + (baseAreaW - total) / 2
-
-        m.groups.forEach((grp) => {
-          const gx0 = curX
-          const gw = grp.length * chipW + (grp.length - 1) * innerGap
-          if (split > 0.05) {
-            if (scanGlow > 0.1) {
-              pen.fillStyle = rgba(MARK, 0.52 * scanGlow)
-              pen.beginPath()
-              pen.roundRect(gx0 - 4, yRow - 4, gw + 8, chipH + 8, 6)
-              pen.fill()
-            }
-            pen.fillStyle = rgba(m.accent, 0.1 * split)
-            pen.strokeStyle = rgba(m.accent, 0.85 * split)
-            pen.lineWidth = 1.4
-            pen.beginPath()
-            pen.roundRect(gx0 - 2.5, yRow - 2.5, gw + 5, chipH + 5, 5)
-            pen.fill()
-            pen.stroke()
-          }
-          grp.forEach((bi, k) => {
-            const bx = gx0 + k * (chipW + innerGap)
-            pen.fillStyle = rgba(BASE[DNA[bi]], Math.max(0.22, come))
-            pen.beginPath()
-            pen.roundRect(bx, yRow, chipW, chipH, 3.5)
-            pen.fill()
-            text(pen, bx + chipW / 2, yRow + 16.5, DNA[bi], Math.max(0.22, come), { size: 12, weight: 700, align: 'center', color: [255, 255, 255], font: MONO })
-          })
-          curX += gw + grpGap
-        })
-      }
+  function paintTabs(pen, time) {
+    const [tx, ty, tw, th] = P.tabs
+    const labels = P.narrow
+      ? ['1. 초기 좌표', '2. 앞선 단서', '3. 후보와 인과']
+      : ['1. 번호에서 초기 좌표로', '2. 앞선 단서 어텐션', '3. 다음 후보와 인과의 경계']
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    const gap = 8
+    const w = (tw - gap * 2) / 3
+    labels.forEach((lb, i) => {
+      const x = tx + i * (w + gap)
+      const active = i === cur
+      round(pen, x, ty, w, th, 9, active ? rgb(ACT_COL[i], 0.14) : '#f3f6f8', active ? rgb(ACT_COL[i], 0.72) : '#d8e1e8', active ? 1.5 : 1)
+      text(pen, x + w / 2, ty + th / 2, lb, {
+        size: P.narrow ? 11.2 : 12,
+        weight: active ? 700 : 500,
+        align: 'center',
+        color: active ? ACT_COL[i] : SOFT,
+      })
     })
   }
 
-  function drawAttentionCard(pen, time, view) {
-    const c = P.cardAttn
-    const L = view.L
-    const toks = view.lang === 'en' ? TOKENS_EN : TOKENS_KO
-    paper(pen, c)
-
-    text(pen, c.x + 16, c.y + 24, L('트랜스포머 어텐션 가중치', 'Transformer attention weights'), 1, { size: 12.5, weight: 600, color: TEAL })
-    const sumA = phase(time, 25.0, 26.2)
-    text(pen, c.x + c.w - 16, c.y + 24, L('가중치 합 = 1.00', 'Weight sum = 1.00'), 0.85 * sumA, { size: 11.5, weight: 600, align: 'right', color: TEAL })
-
-    const n = toks.length
-    const tokH = P.narrow ? 28 : 32
-    const gap = P.narrow ? 4 : 18
-    const yTok = c.y + (P.narrow ? 182 : 174)
-    let boxPos = []
-    if (P.narrow) {
-      // 좁은 화면에서는 토큰 글자 폭에 비례해 칸 너비를 나눠 긴 영단어도 겹치지 않게 한다.
-      pen.font = `600 11px ${P.font}`
-      const rawW = toks.map((t) => Math.max(36, Math.ceil(pen.measureText(t).width) + 12))
-      const avail = c.w - 16 - (n - 1) * gap
-      const sumRaw = rawW.reduce((a, b) => a + b, 0)
-      const widths = rawW.map((w) => (w * avail) / sumRaw)
-      let curX = c.x + 8
-      boxPos = widths.map((w) => {
-        const res = { x: curX, w, cx: curX + w / 2 }
-        curX += w + gap
-        return res
-      })
+  function paintStageBg(pen, actIdx) {
+    const [x, y, w, h] = P.stage
+    const grad = pen.createLinearGradient(x, y, x, y + h)
+    if (actIdx === 0) {
+      grad.addColorStop(0, '#f7faff')
+      grad.addColorStop(1, '#eef3fa')
+    } else if (actIdx === 1) {
+      grad.addColorStop(0, '#f5fcfa')
+      grad.addColorStop(1, '#ebf6f3')
     } else {
-      const tokW = 92
-      const rowW = n * tokW + (n - 1) * gap
-      const x0 = c.x + (c.w - rowW) / 2
-      boxPos = toks.map((_, i) => ({ x: x0 + i * (tokW + gap), w: tokW, cx: x0 + i * (tokW + gap) + tokW / 2 }))
+      grad.addColorStop(0, '#fffbf3')
+      grad.addColorStop(1, '#f8f3e8')
     }
+    round(pen, x, y, w, h, 14, grad)
+  }
 
-    const seqCome = phase(time, 16.8, 18.2)
-    const queryGlow = phase(time, 18.4, 19.3)
+  /* ---- 1막: 같은 번호 4206 -> 임베딩 표의 같은 초기 행 ---- */
+  function drawAct1(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const aRow = phase(time, 2.0, 3.8)
+    const aNeigh = phase(time, 5.6, 7.2)
 
-    // 3차 베지어 곡선(어깨가 넓은 아치)으로 네 가중치 곡선을 층별로 깔끔히 분리
-    const cubicPt = (p0, p1, p2, p3, u) => {
-      const m = 1 - u
-      return [
-        m * m * m * p0[0] + 3 * m * m * u * p1[0] + 3 * m * u * u * p2[0] + u * u * u * p3[0],
-        m * m * m * p0[1] + 3 * m * m * u * p1[1] + 3 * m * u * u * p2[1] + u * u * u * p3[1],
-      ]
-    }
+    const initVec = [0.35, 0.62, 0.40, 0.58, 0.30]
+    const lightVec = [0.82, 0.14, 0.74, 0.18, 0.66]
 
-    const arcBaseY = yTok - 4
-    ARCS.forEach((arc) => {
-      const grow = phase(time, arc.start, arc.start + arc.dur)
-      if (grow <= 0.01) return
-      const srcX = boxPos[5].cx + (P.narrow ? arc.offN : arc.offW)
-      const dstX = boxPos[arc.target].cx
-      const H = P.narrow ? arc.hN : arc.hW
-      const cpY = arcBaseY - H / 0.75
-      const p0 = [srcX, arcBaseY]
-      const p1 = [mix(srcX, dstX, 0.14), cpY]
-      const p2 = [mix(srcX, dstX, 0.86), cpY]
-      const p3 = [dstX, arcBaseY]
-      const lw = (P.narrow ? 1.3 : 1.5) + arc.w * (P.narrow ? 10.5 : 15)
+    if (!P.narrow) {
+      // 좌측 두 문장 카드
+      const lx = sx + 18
+      const lw = 246
+      sheet(pen, lx, sy + 24, lw, 148, { r: 12 })
+      art(pen, 'microscope', lx + 42, sy + 94, 52)
+      text(pen, lx + 82, sy + 64, '문장 A (생물학)', { size: 11.5, weight: 700, color: TEAL_TXT })
+      text(pen, lx + 82, sy + 90, '현미경 사진 속의', { size: 12, weight: 600, color: INK })
+      pill(pen, lx + 82, sy + 112, 140, 28, "cell  →  ID 4206", { fill: CREAM, stroke: AMBER, color: INK, size: 11.5, weight: 700 })
 
-      pen.save()
-      pen.strokeStyle = rgba(arc.color, 0.3 + 0.65 * (arc.w / 0.46))
-      pen.lineWidth = lw
-      pen.lineCap = 'round'
-      pen.beginPath()
-      const steps = 40
-      for (let s = 0; s <= steps; s++) {
-        const u = (grow * s) / steps
-        const [px, py] = cubicPt(p0, p1, p2, p3, u)
-        pen[s ? 'lineTo' : 'moveTo'](px, py)
-      }
-      pen.stroke()
+      sheet(pen, lx, sy + 190, lw, 148, { r: 12 })
+      art(pen, 'table', lx + 42, sy + 264, 48)
+      text(pen, lx + 82, sy + 230, '문장 B (계산표)', { size: 11.5, weight: 700, color: NAVY2 })
+      text(pen, lx + 82, sy + 256, '계산표에서 비어 있는', { size: 12, weight: 600, color: INK })
+      pill(pen, lx + 82, sy + 278, 140, 28, "cell  →  ID 4206", { fill: CREAM, stroke: AMBER, color: INK, size: 11.5, weight: 700 })
 
-      if (grow > 0.05 && grow < 0.98) {
-        const [hx, hy] = cubicPt(p0, p1, p2, p3, grow)
-        pen.fillStyle = rgba(MARK, 0.95)
-        pen.beginPath()
-        pen.arc(hx, hy, 4.5, 0, Math.PI * 2)
-        pen.fill()
-      }
-      pen.restore()
+      // 우측 임베딩 표 카드
+      const rx = sx + 300
+      const rw = 376
+      sheet(pen, rx, sy + 24, rw, 314, { r: 12, glow: aRow * 0.45, glowColor: NAVY2 })
+      pill(pen, rx + 20, sy + 40, rw - 40, 26, '임베딩 표 조회 (5차원 축약 예시, o200k_base)', { fill: NAVY2, color: WHITE, size: 11.5 })
 
-      // 곡선 꼭대기 좌측 어깨에 선명한 흰 배경 알약 배지로 가중치 숫자 배치
-      const lblA = phase(grow, 0.55, 0.95)
-      if (lblA > 0.01) {
-        const [lx, ly] = cubicPt(p0, p1, p2, p3, 0.54)
-        const val = arc.w.toFixed(2)
-        const bw = P.narrow ? 30 : 34
-        const bh = 16
+      // 두 문장 모두 4206 행 하나로 합류
+      const row1Y = sy + 122
+      thread(pen, lx + lw, sy + 126, rx, row1Y + 26, AMBER, { alpha: 0.3 + 0.65 * aRow, width: 2.0 })
+      thread(pen, lx + lw, sy + 292, rx, row1Y + 26, AMBER, { alpha: 0.3 + 0.65 * aRow, width: 2.0 })
+      comet(pen, lx + lw, sy + 126, rx, row1Y + 26, phase(time, 1.4, 3.4), AMBER)
+      comet(pen, lx + lw, sy + 292, rx, row1Y + 26, phase(time, 2.6, 4.6), AMBER)
+
+      // 4206 행
+      round(pen, rx + 16, row1Y - 12, rw - 32, 76, 10, rgb(CREAM, 0.45), rgb(AMBER, 0.8), 1.4)
+      text(pen, rx + 28, row1Y + 6, "ID 4206  ' cell'  (두 문장의 공통 출발점)", { size: 11.5, weight: 700, color: INK })
+      vecCells(pen, rx + 37, row1Y + 22, initVec, 58, 30, NAVY2, Math.max(0.25, aRow))
+
+      // 인접 번호 4207 행
+      const row2Y = sy + 224
+      if (aNeigh > 0.02) {
         pen.save()
-        pen.globalAlpha = lblA
-        pen.fillStyle = 'rgba(255,255,255,0.94)'
-        pen.strokeStyle = rgba(arc.color, 0.65)
-        pen.lineWidth = 1
-        pen.beginPath()
-        pen.roundRect(lx - bw / 2, ly - bh / 2, bw, bh, 8)
-        pen.fill()
-        pen.stroke()
-        text(pen, lx, ly + 4, val, 1, {
-          size: 11,
-          weight: 700,
-          align: 'center',
-          color: arc.color,
-        })
+        pen.globalAlpha *= aNeigh
+        round(pen, rx + 16, row2Y - 12, rw - 32, 76, 10, '#f4f6f9', '#cbd4e0', 1.1)
+        text(pen, rx + 28, row2Y + 6, "ID 4207  ' light' (빛, 인접 번호지만 무관)", { size: 11.2, weight: 700, color: SOFT })
+        vecCells(pen, rx + 37, row2Y + 22, lightVec, 58, 30, SLATE_DARK, aNeigh)
         pen.restore()
       }
-    })
 
-    // 하단 6개 토큰 카드
-    const weightMap = Object.fromEntries(ARCS.map((a) => [a.target, a]))
-    toks.forEach((tok, i) => {
-      const { x: tx, w: tokW } = boxPos[i]
-      const isQuery = i === 5
-      const arc = weightMap[i]
-      const hit = arc ? phase(time, arc.start + arc.dur * 0.8, arc.start + arc.dur + 0.2) : 0
-      const a = Math.max(0.28, seqCome)
+      text(pen, rx + rw / 2, sy + 318, '각 차원은 훈련으로 학습된 수치이며 고정된 이름이 없습니다', { size: 11, align: 'center', color: SOFT })
+      pill(pen, sx + 18, sy + 352, sw - 36, 28, '두 문장 끝의 cell이 모두 같은 번호 4206이므로 초기 임베딩 좌표도 똑같습니다', { fill: WHITE, stroke: '#cbd7e6', color: INK, size: 11.5, weight: 600 })
+    } else {
+      // 좁은 화면 (350 x 544)
+      sheet(pen, sx + 12, sy + 12, sw - 24, 158, { r: 11 })
+      text(pen, sx + sw / 2, sy + 30, '두 문장 끝의 같은 토큰 번호', { size: 12, weight: 700, align: 'center', color: NAVY })
+      art(pen, 'microscope', sx + 46, sy + 74, 34)
+      text(pen, sx + 74, sy + 64, '현미경 사진 속의 cell', { size: 11.5, weight: 700, color: TEAL_TXT })
+      pill(pen, sx + 74, sy + 78, 126, 22, 'ID 4206 (공통)', { fill: CREAM, stroke: AMBER, color: INK, size: 11 })
 
-      pen.save()
-      pen.globalAlpha = a
-      if (isQuery && queryGlow > 0.05) {
-        pen.fillStyle = rgba(MARK, 0.82 * queryGlow)
-        pen.beginPath()
-        pen.roundRect(tx - 4.5, yTok - 4.5, tokW + 9, tokH + 9, 8)
-        pen.fill()
-      } else if (hit > 0.05) {
-        pen.fillStyle = rgba(arc.color, 0.14 * hit)
-        pen.beginPath()
-        pen.roundRect(tx - 2.5, yTok - 2.5, tokW + 5, tokH + 5, 7)
-        pen.fill()
+      art(pen, 'table', sx + 46, sy + 132, 34)
+      text(pen, sx + 74, sy + 122, '계산표에서 비어 있는 cell', { size: 11.5, weight: 700, color: NAVY2 })
+      pill(pen, sx + 74, sy + 136, 126, 22, 'ID 4206 (공통)', { fill: CREAM, stroke: AMBER, color: INK, size: 11 })
+
+      sheet(pen, sx + 12, sy + 184, sw - 24, 346, { r: 11 })
+      pill(pen, sx + 32, sy + 198, sw - 64, 24, '임베딩 표 조회 (5차원 축약 예시)', { fill: NAVY2, color: WHITE, size: 11.2 })
+
+      round(pen, sx + 22, sy + 240, sw - 44, 114, 9, rgb(CREAM, 0.45), rgb(AMBER, 0.8), 1.3)
+      text(pen, sx + sw / 2, sy + 260, "ID 4206  ' cell'  (공통 초기 좌표)", { size: 11.5, weight: 700, align: 'center', color: INK })
+      vecCells(pen, sx + 32, sy + 278, initVec, 50, 30, NAVY2, Math.max(0.25, aRow))
+      text(pen, sx + sw / 2, sy + 332, '두 문장 모두 똑같은 숫자 줄에서 출발', { size: 11, align: 'center', color: SOFT })
+
+      if (aNeigh > 0.02) {
+        pen.save()
+        pen.globalAlpha *= aNeigh
+        round(pen, sx + 22, sy + 372, sw - 44, 110, 9, '#f4f6f9', '#cbd4e0', 1.1)
+        text(pen, sx + sw / 2, sy + 392, "ID 4207  ' light' (빛, 무관)", { size: 11.5, weight: 700, align: 'center', color: SOFT })
+        vecCells(pen, sx + 32, sy + 410, lightVec, 50, 30, SLATE_DARK, aNeigh)
+        text(pen, sx + sw / 2, sy + 462, '인접 번호라도 의미 거리는 무관', { size: 11, align: 'center', color: SOFT })
+        pen.restore()
       }
-      pen.fillStyle = isQuery ? '#fffdf0' : '#fff'
-      pen.strokeStyle = isQuery ? rgba([214, 150, 20], 0.95) : hit > 0.1 ? rgba(arc.color, 0.9) : rgba(INK, 0.26)
-      pen.lineWidth = isQuery || (arc && arc.w > 0.2 && hit > 0.2) ? 1.8 : 1.1
-      pen.beginPath()
-      pen.roundRect(tx, yTok, tokW, tokH, 5)
-      pen.fill()
-      pen.stroke()
-
-      text(pen, tx + tokW / 2, yTok + tokH / 2 + 4.2, tok, 1, {
-        size: P.narrow ? 11 : 12.5,
-        weight: isQuery || (arc && hit > 0.3) ? 700 : 600,
-        align: 'center',
-        color: isQuery ? INK : hit > 0.3 ? arc.color : INK,
-      })
-      pen.restore()
-    })
-
-    // 하단 이름표: 통계적 참조 강도(인과 증명 아님)
-    const noteA = phase(time, 26.8, 28.2)
-    if (noteA > 0.01) {
-      const noteStr = L('통계적 참조 강도(인과 증명 아님)', 'Statistical reference weight (not causal proof)')
-      const ny = c.y + c.h - 14
-      pen.save()
-      pen.globalAlpha = noteA
-      pen.font = `600 ${P.narrow ? 11 : 12}px ${P.font}`
-      const nw = pen.measureText(noteStr).width + 24
-      pen.fillStyle = rgba(TEAL, 0.09)
-      pen.strokeStyle = rgba(TEAL, 0.38)
-      pen.lineWidth = 1
-      pen.beginPath()
-      pen.roundRect(c.x + c.w / 2 - nw / 2, ny - 16, nw, 23, 11.5)
-      pen.fill()
-      pen.stroke()
-      text(pen, c.x + c.w / 2, ny - 0.5, noteStr, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
-      pen.restore()
+      text(pen, sx + sw / 2, sy + 508, '각 차원은 훈련으로 학습된 수치', { size: 11, align: 'center', color: SOFT })
     }
   }
 
-  function paint(pen, time, view) {
-    pen.globalAlpha = 1
-    pen.globalCompositeOperation = 'source-over'
-    pen.fillStyle = '#e9eeee'
-    pen.fillRect(0, 0, P.W, P.H)
-    drawTextCard(pen, time, view)
-    drawDnaCard(pen, time, view)
-    drawAttentionCard(pen, time, view)
+  /* ---- 2막: 앞선 단서만 참고하는 어텐션 분기 ---- */
+  function drawAttnTrack(pen, x, y, w, h, cfg, lt, tOffset, narrow) {
+    const a = phase(lt, tOffset, tOffset + 0.9)
+    sheet(pen, x, y, w, h, { r: 11, glow: a > 0.2 ? 0.35 : 0, glowColor: cfg.col })
+
+    if (!narrow) {
+      art(pen, cfg.icon, x + 42, y + h / 2, 46)
+      text(pen, x + 82, y + 20, cfg.title, { size: 11.8, weight: 700, color: cfg.txtCol })
+      text(pen, x + w - 16, y + 20, '(단어 단위 설명용 예시, 합 = 1.00)', { size: 11, align: 'right', color: SOFT })
+
+      // 4개 토큰 칩 (한국어 어순 그대로)
+      const chips = cfg.toks // [{lb, wgt, strong}]
+      const cw = 74
+      const gap = 12
+      const x0 = x + 84
+      const cy = y + 98
+      const pos = chips.map((c, i) => ({ x: x0 + i * (cw + gap), cx: x0 + i * (cw + gap) + cw / 2, ...c }))
+      const qx = pos[3].cx
+
+      // 앞선 토큰들로만 향하는 아치 (우측 cell -> 좌측 앞선 단서 3개)
+      const arcH = [58, 42, 24]
+      for (let i = 0; i < 3; i++) {
+        const g = phase(lt, tOffset + 0.6 + (2 - i) * 0.55, tOffset + 1.5 + (2 - i) * 0.55)
+        if (g <= 0.01) continue
+        const dx = pos[i].cx
+        const sxArc = qx - 12 + i * 6
+        const H = arcH[i]
+        const cpY = cy - 4 - H / 0.75
+        const lw = 1.3 + pos[i].wgt * 6.0
+        pen.save()
+        pen.strokeStyle = rgb(pos[i].strong ? cfg.col : SOFT, 0.35 + 0.6 * pos[i].wgt * 1.6)
+        pen.lineWidth = lw
+        pen.lineCap = 'round'
+        pen.beginPath()
+        for (let s = 0; s <= 32; s++) {
+          const u = (g * s) / 32
+          const m = 1 - u
+          const px = m * m * m * sxArc + 3 * m * m * u * mix(sxArc, dx, 0.16) + 3 * m * u * u * mix(sxArc, dx, 0.84) + u * u * u * dx
+          const py = m * m * m * (cy - 4) + 3 * m * m * u * cpY + 3 * m * u * u * cpY + u * u * u * (cy - 4)
+          pen[s ? 'lineTo' : 'moveTo'](px, py)
+        }
+        pen.stroke()
+        pen.restore()
+      }
+
+      // 토큰 칩과 아래 가중치 표기
+      pos.forEach((p, i) => {
+        const isQ = i === 3
+        round(
+          pen,
+          p.x,
+          cy,
+          cw,
+          30,
+          7,
+          isQ ? rgb(CREAM) : p.strong ? rgb(cfg.bg) : '#f4f6f9',
+          isQ ? rgb(AMBER, 0.9) : p.strong ? rgb(cfg.col, 0.85) : '#cbd4e0',
+          isQ || p.strong ? 1.5 : 1
+        )
+        text(pen, p.cx, cy + 15, p.lb, { size: 11.5, weight: isQ || p.strong ? 700 : 500, align: 'center', color: INK })
+        const wa = phase(lt, tOffset + 1.0, tOffset + 2.0)
+        text(pen, p.cx, cy + 42, p.wgt.toFixed(2), { size: 11, weight: p.strong ? 700 : 500, align: 'center', color: p.strong ? cfg.txtCol : SOFT, font: MONO, alpha: wa })
+      })
+
+      // 우측 변화된 문맥 좌표 막대
+      const vx = x + 458
+      const va = phase(lt, tOffset + 1.8, tOffset + 2.8)
+      thread(pen, pos[3].x + cw, cy + 15, vx - 6, cy + 15, cfg.col, { alpha: va, width: 1.8 })
+      text(pen, vx + 96, cy - 12, cfg.vecLabel, { size: 11.5, weight: 700, align: 'center', color: cfg.txtCol, alpha: va })
+      vecCells(pen, vx, cy + 2, cfg.outVec, 36, 26, cfg.txtCol, va)
+    } else {
+      // 좁은 화면 트랙 (h=246)
+      art(pen, cfg.icon, x + 36, y + 36, 36)
+      text(pen, x + 64, y + 26, cfg.title, { size: 11.8, weight: 700, color: cfg.txtCol })
+      text(pen, x + 64, y + 44, '단어 단위 예시 (합 = 1.00)', { size: 11, color: SOFT })
+
+      const chips = cfg.toks
+      const cw = 64
+      const gap = 8
+      const x0 = x + 11
+      const cy = y + 114
+      const pos = chips.map((c, i) => ({ x: x0 + i * (cw + gap), cx: x0 + i * (cw + gap) + cw / 2, ...c }))
+      const qx = pos[3].cx
+      const arcH = [44, 30, 16]
+      for (let i = 0; i < 3; i++) {
+        const g = phase(lt, tOffset + 0.6 + (2 - i) * 0.5, tOffset + 1.4 + (2 - i) * 0.5)
+        if (g <= 0.01) continue
+        const dx = pos[i].cx
+        const sxArc = qx - 8 + i * 4
+        const cpY = cy - 4 - arcH[i] / 0.75
+        pen.save()
+        pen.strokeStyle = rgb(pos[i].strong ? cfg.col : SOFT, 0.4 + 0.55 * pos[i].wgt * 1.5)
+        pen.lineWidth = 1.2 + pos[i].wgt * 4.5
+        pen.lineCap = 'round'
+        pen.beginPath()
+        for (let s = 0; s <= 24; s++) {
+          const u = (g * s) / 24
+          const m = 1 - u
+          const px = m * m * m * sxArc + 3 * m * m * u * mix(sxArc, dx, 0.16) + 3 * m * u * u * mix(sxArc, dx, 0.84) + u * u * u * dx
+          const py = m * m * m * (cy - 4) + 3 * m * m * u * cpY + 3 * m * u * u * cpY + u * u * u * (cy - 4)
+          pen[s ? 'lineTo' : 'moveTo'](px, py)
+        }
+        pen.stroke()
+        pen.restore()
+      }
+      pos.forEach((p, i) => {
+        const isQ = i === 3
+        round(pen, p.x, cy, cw, 28, 6, isQ ? rgb(CREAM) : p.strong ? rgb(cfg.bg) : '#f4f6f9', isQ ? rgb(AMBER, 0.9) : p.strong ? rgb(cfg.col, 0.85) : '#cbd4e0', isQ || p.strong ? 1.4 : 1)
+        text(pen, p.cx, cy + 14, p.lb, { size: 11, weight: isQ || p.strong ? 700 : 500, align: 'center', color: INK })
+        text(pen, p.cx, cy + 39, p.wgt.toFixed(2), { size: 11, weight: p.strong ? 700 : 500, align: 'center', color: p.strong ? cfg.txtCol : SOFT, font: MONO, alpha: a })
+      })
+
+      const va = phase(lt, tOffset + 1.6, tOffset + 2.5)
+      text(pen, x + w / 2, cy + 68, cfg.vecLabel, { size: 11.2, weight: 700, align: 'center', color: cfg.txtCol, alpha: va })
+      vecCells(pen, x + 22, cy + 82, cfg.outVec, 49, 26, cfg.txtCol, va)
+    }
+  }
+
+  function drawAct2(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const lt = time - CUT1
+    const bioCfg = {
+      icon: 'microscope',
+      title: '문장 A: 앞선 생물학 단서 참고',
+      col: TEAL,
+      txtCol: TEAL_TXT,
+      bg: MINT,
+      toks: [
+        { lb: '현미경', wgt: 0.48, strong: true },
+        { lb: '사진', wgt: 0.27, strong: true },
+        { lb: '속의', wgt: 0.15, strong: false },
+        { lb: 'cell', wgt: 0.10, strong: false },
+      ],
+      vecLabel: '생물학 문맥 좌표',
+      outVec: [0.88, 0.82, 0.18, 0.12, 0.24],
+    }
+    const tabCfg = {
+      icon: 'table',
+      title: '문장 B: 앞선 계산표 단서 참고',
+      col: NAVY2,
+      txtCol: NAVY2,
+      bg: PALE,
+      toks: [
+        { lb: '계산표', wgt: 0.52, strong: true },
+        { lb: '에서', wgt: 0.12, strong: false },
+        { lb: '비어 있는', wgt: 0.26, strong: true },
+        { lb: 'cell', wgt: 0.10, strong: false },
+      ],
+      vecLabel: '표 문맥 좌표',
+      outVec: [0.14, 0.20, 0.84, 0.90, 0.78],
+    }
+
+    if (!P.narrow) {
+      drawAttnTrack(pen, sx + 18, sy + 20, sw - 36, 154, bioCfg, lt, 0.6, false)
+      drawAttnTrack(pen, sx + 18, sy + 186, sw - 36, 154, tabCfg, lt, 4.6, false)
+      pill(pen, sx + 18, sy + 352, sw - 36, 28, '앞선 토큰만 참고하는 어텐션으로 같은 번호 4206이 서로 다른 문맥 좌표로 이동합니다', { fill: WHITE, stroke: '#c5e2da', color: INK, size: 11.5, weight: 600 })
+    } else {
+      drawAttnTrack(pen, sx + 12, sy + 12, sw - 24, 248, bioCfg, lt, 0.6, true)
+      drawAttnTrack(pen, sx + 12, sy + 272, sw - 24, 248, tabCfg, lt, 4.6, true)
+    }
+  }
+
+  /* ---- 3막: 다음 토큰 후보 분기 + 어텐션과 인과의 경계 ---- */
+  function drawBar(pen, x, y, maxW, h, frac, label, valStr, fill, alpha = 1) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    text(pen, x, y + h / 2, label, { size: 11.2, weight: 600, color: INK })
+    const bx = x + 64
+    round(pen, bx, y, maxW, h, 5, '#edf1f6', '#d6dfe9', 1)
+    round(pen, bx, y, Math.max(8, maxW * frac), h, 5, rgb(fill))
+    text(pen, bx + maxW + 8, y + h / 2, valStr, { size: 11.2, weight: 700, color: INK, font: MONO })
+    pen.restore()
+  }
+
+  function drawAct3(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const lt = time - CUT2
+    const pLeft = phase(lt, 0.6, 2.2)
+    const pBench = phase(lt, 3.4, 5.2)
+    const pVer = phase(lt, 5.6, 7.2)
+
+    if (!P.narrow) {
+      // 좌측: 달라진 좌표 -> 다음 토큰 후보 변화
+      const lx = sx + 18
+      const lw = 324
+      sheet(pen, lx, sy + 24, lw, 316, { r: 12 })
+      text(pen, lx + lw / 2, sy + 46, '달라진 문맥 좌표 → 다음 후보 변화 (예시)', { size: 11.8, weight: 700, align: 'center', color: NAVY })
+
+      // 생물학 후보 박스
+      round(pen, lx + 14, sy + 66, lw - 28, 120, 10, rgb(MINT, 0.42), rgb(TEAL, 0.6), 1.2)
+      art(pen, 'cell', lx + 50, sy + 126, 46, { alpha: Math.max(0.3, pLeft) })
+      text(pen, lx + 86, sy + 86, '현미경 사진 속의 cell ...', { size: 11.5, weight: 700, color: TEAL_TXT })
+      drawBar(pen, lx + 86, sy + 104, 104, 22, 0.46 * pLeft, '"막"', '46%', TEAL, pLeft)
+      drawBar(pen, lx + 86, sy + 134, 104, 22, 0.31 * pLeft, '"핵"', '31%', TEAL, pLeft)
+      text(pen, lx + 86, sy + 170, '생물학 관련 후속어에 높은 점수', { size: 11, color: SOFT, alpha: pLeft })
+
+      // 계산표 후보 박스
+      round(pen, lx + 14, sy + 200, lw - 28, 124, 10, rgb(PALE, 0.42), rgb(NAVY2, 0.6), 1.2)
+      art(pen, 'table', lx + 50, sy + 262, 44, { alpha: Math.max(0.3, pLeft) })
+      text(pen, lx + 86, sy + 220, '계산표에서 비어 있는 cell ...', { size: 11.5, weight: 700, color: NAVY2 })
+      drawBar(pen, lx + 86, sy + 238, 104, 22, 0.42 * pLeft, '"행"', '42%', NAVY2, pLeft)
+      drawBar(pen, lx + 86, sy + 268, 104, 22, 0.35 * pLeft, '"열"', '35%', NAVY2, pLeft)
+      text(pen, lx + 86, sy + 306, '표 관련 후속어에 높은 점수', { size: 11, color: SOFT, alpha: pLeft })
+
+      // 우측: K562 단일세포 벤치마크와 인과 경계
+      const rx = sx + 358
+      const rw = 318
+      sheet(pen, rx, sy + 24, rw, 316, { r: 12, glow: pVer * 0.45, glowColor: AMBER })
+      text(pen, rx + rw / 2, sy + 46, '높은 어텐션 ≠ 유전자 조절 인과', { size: 12, weight: 700, align: 'center', color: AMBER_TXT })
+      text(pen, rx + rw / 2, sy + 66, 'K562 Geneformer 표적 예측 (Kendiukhov 2026)', { size: 11, align: 'center', color: SOFT })
+
+      // 0 원점 수평 막대 비교 (0.704 vs 0.703)
+      round(pen, rx + 16, sy + 84, rw - 32, 98, 10, '#f7f9fc', '#d3dce8', 1.1)
+      drawBar(pen, rx + 26, sy + 100, 140, 22, 0.704 * pBench, '어텐션', '0.704', NAVY2, pBench)
+      drawBar(pen, rx + 26, sy + 132, 140, 22, 0.703 * pBench, '단순 상관', '0.703', SOFT, pBench)
+      text(pen, rx + rw / 2, sy + 168, 'AUROC (0.00 기준, 사실상 차이 없음)', { size: 11, align: 'center', color: SOFT, alpha: pBench })
+
+      // 하단 연구자 개입 검증 카드
+      round(pen, rx + 16, sy + 196, rw - 32, 128, 10, '#fffdf7', rgb(AMBER, 0.7), 1.2)
+      art(pen, 'verify', rx + 68, sy + 260, 62, { alpha: Math.max(0.3, pVer) })
+      text(pen, rx + 122, sy + 230, '예측 참조 강도와 인과는 다름', { size: 11.5, weight: 700, color: INK, alpha: pVer })
+      text(pen, rx + 122, sy + 256, '같은 상위 전사인자 영향만으로', { size: 11, color: SOFT, alpha: pVer })
+      text(pen, rx + 122, sy + 274, '발현이 함께 움직일 수 있음', { size: 11, color: SOFT, alpha: pVer })
+      pill(pen, rx + 122, sy + 290, 160, 24, '개입 실험으로 직접 검증', { fill: CREAM, stroke: AMBER, color: INK, size: 11, alpha: pVer })
+
+      pill(pen, sx + 18, sy + 352, sw - 36, 28, '어텐션은 다음 토큰 예측을 위한 통계적 참조 비중이며 생물학적 인과 증명은 아닙니다', { fill: WHITE, stroke: '#e8d7b2', color: INK, size: 11.5, weight: 600 })
+    } else {
+      // 좁은 화면 (350 x 544)
+      sheet(pen, sx + 12, sy + 12, sw - 24, 246, { r: 11 })
+      text(pen, sx + sw / 2, sy + 32, '달라진 좌표 → 다음 후보 변화 (예시)', { size: 11.8, weight: 700, align: 'center', color: NAVY })
+      round(pen, sx + 22, sy + 48, sw - 44, 92, 9, rgb(MINT, 0.42), rgb(TEAL, 0.6), 1.1)
+      art(pen, 'cell', sx + 52, sy + 94, 38, { alpha: Math.max(0.3, pLeft) })
+      text(pen, sx + 82, sy + 64, '현미경 사진 속의 cell ...', { size: 11.2, weight: 700, color: TEAL_TXT })
+      drawBar(pen, sx + 82, sy + 78, 108, 20, 0.46 * pLeft, '"막"', '46%', TEAL, pLeft)
+      drawBar(pen, sx + 82, sy + 104, 108, 20, 0.31 * pLeft, '"핵"', '31%', TEAL, pLeft)
+
+      round(pen, sx + 22, sy + 150, sw - 44, 92, 9, rgb(PALE, 0.42), rgb(NAVY2, 0.6), 1.1)
+      art(pen, 'table', sx + 52, sy + 196, 36, { alpha: Math.max(0.3, pLeft) })
+      text(pen, sx + 82, sy + 166, '계산표에서 비어 있는 cell ...', { size: 11.2, weight: 700, color: NAVY2 })
+      drawBar(pen, sx + 82, sy + 180, 108, 20, 0.42 * pLeft, '"행"', '42%', NAVY2, pLeft)
+      drawBar(pen, sx + 82, sy + 206, 108, 20, 0.35 * pLeft, '"열"', '35%', NAVY2, pLeft)
+
+      sheet(pen, sx + 12, sy + 270, sw - 24, 260, { r: 11 })
+      text(pen, sx + sw / 2, sy + 290, '높은 어텐션 ≠ 유전자 조절 인과', { size: 11.8, weight: 700, align: 'center', color: AMBER_TXT })
+      text(pen, sx + sw / 2, sy + 308, 'K562 Geneformer AUROC (Kendiukhov 2026)', { size: 11, align: 'center', color: SOFT })
+      drawBar(pen, sx + 24, sy + 324, 146, 22, 0.704 * pBench, '어텐션', '0.704', NAVY2, pBench)
+      drawBar(pen, sx + 24, sy + 354, 146, 22, 0.703 * pBench, '단순 상관', '0.703', SOFT, pBench)
+
+      round(pen, sx + 22, sy + 392, sw - 44, 122, 9, '#fffdf7', rgb(AMBER, 0.7), 1.1)
+      art(pen, 'verify', sx + 68, sy + 454, 54, { alpha: Math.max(0.3, pVer) })
+      text(pen, sx + 112, sy + 422, '예측 참조 강도와 인과 구분', { size: 11.2, weight: 700, color: INK, alpha: pVer })
+      text(pen, sx + 112, sy + 444, '조절 관계 확정은 유전자 교란', { size: 11, color: SOFT, alpha: pVer })
+      text(pen, sx + 112, sy + 462, '같은 개입 실험으로 검증', { size: 11, color: SOFT, alpha: pVer })
+      pill(pen, sx + 112, sy + 478, 152, 22, '개입 실험 필수', { fill: CREAM, stroke: AMBER, color: INK, size: 11, alpha: pVer })
+    }
+  }
+
+  function paint(pen, time) {
+    const { W, H } = P
+    pen.fillStyle = '#ffffff'
+    pen.fillRect(0, 0, W, H)
+
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    paintTabs(pen, time)
+    paintStageBg(pen, cur)
+
+    const a = [
+      1 - phase(time, CUT1 - 0.35, CUT1 + 0.1),
+      phase(time, CUT1 - 0.1, CUT1 + 0.35) * (1 - phase(time, CUT2 - 0.35, CUT2 + 0.1)),
+      phase(time, CUT2 - 0.1, CUT2 + 0.35),
+    ]
+    const drawers = [drawAct1, drawAct2, drawAct3]
+    pen.save()
+    const [x, y, w, h] = P.stage
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.clip()
+    drawers.forEach((fn, i) => {
+      if (a[i] <= 0.004) return
+      pen.save()
+      pen.globalAlpha = a[i]
+      fn(pen, time)
+      pen.restore()
+    })
+    pen.restore()
+
+    pen.strokeStyle = '#d4dfe1'
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.stroke()
   }
 
   conceptAnimation({
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 656] : [722, 476]),
-    setup(view) {
-      setup(view)
-    },
+    size: ({ narrow }) => (narrow ? [350, 604] : [722, 458]),
+    setup,
     paint,
-    caption(time, { L }) {
-      if (time < 8.0) return L('토큰화 도구는 strawberry를 straw와 berry 두 조각으로 묶어 번호표를 붙인다. 모델은 덩어리 단위로 입력을 받으므로 내부 알파벳 r의 개수를 바로 세기 어렵다.', 'A tokenizer splits strawberry into two chunks, straw and berry, each mapped to one ID. Receiving fused chunks makes counting individual r letters difficult for the model.')
-      if (time < 16.8) return L('같은 DNA 서열 A T G C T A G G C도 단일 염기 9개, 3염기 코돈 3개, BPE 조각 2개로 다르게 잘린다. 분할 단위가 달라지면 염기 경계 해상도와 문맥 길이가 함께 바뀐다.', 'The same DNA sequence A T G C T A G G C splits into 9 single bases, 3 codons, or 2 BPE chunks. Changing the unit shifts both base-level resolution and context length.')
-      if (time < 26.8) return L('트랜스포머 어텐션은 멈춘다를 계산할 때 앞선 토큰마다 0과 1 사이의 참조 가중치를 매긴다. 손상되면 0.46과 TP53 0.31에 두꺼운 연결이 모이며 전체 합은 1이 된다.', 'When computing halts, Transformer attention assigns weights between 0 and 1 to earlier tokens. Thick curves connect damaged at 0.46 and TP53 at 0.31, with all weights summing to 1.')
-      return L('높은 어텐션 가중치는 모델이 예측 계산 중 두 토큰을 함께 참고한 통계적 강도를 뜻한다. 실제 생물학적 인과관계는 별도의 개입 실험으로 확인해야 한다.', 'A high attention weight marks statistical reference strength during prediction. Direct biological causality still requires experimental perturbation.')
+    caption(time) {
+      if (time < CUT1) return '현미경 사진 속의 cell과 계산표에서 비어 있는 cell은 모두 같은 번호 4206으로 출발해 임베딩 표의 똑같은 초기 좌표 행을 꺼냅니다.'
+      if (time < CUT2) return '어텐션은 현재 위치보다 앞에 놓인 단서만 참고해 가중치를 배정합니다. 현미경과 사진 대 계산표와 비어 있는 단서가 더해지며 두 cell의 좌표가 갈라집니다.'
+      return '달라진 문맥 좌표는 막과 핵 대 행과 열처럼 서로 다른 다음 토큰 후보를 만듭니다. 다만 단일세포 모델 Geneformer의 높은 어텐션은 예측용 참조 비중이며 유전자 조절 인과는 개입 실험으로 검증해야 합니다.'
     },
-    alt: ({ L }) =>
-      L(
-        '위쪽 왼쪽은 strawberry가 straw와 berry 두 BPE 토큰으로 묶이는 모습을, 오른쪽은 DNA 서열 ATGCTAGGC가 단일 염기 9개, 3염기 코돈 3개, BPE 조각 2개로 다르게 분할되는 모습을 보여 준다. 아래쪽은 TP53 유전자가 손상되면 세포는 분열을 멈춘다 문장에서 멈춘다가 앞 토큰을 참조하는 어텐션 가중치 곡선(손상되면 0.46, TP53 0.31, 분열을 0.14, 세포는 0.09)을 보여 준다.',
-        'Top left shows strawberry merged into BPE chunks straw and berry; top right shows DNA sequence ATGCTAGGC split into 9 single bases, 3 codons, or 2 BPE chunks. Bottom shows attention arcs from halts to damaged (0.46), TP53 (0.31), division (0.14), and cell (0.09), labeled as statistical reference weight rather than causal proof.'
-      ),
+    alt: () =>
+      '1막에서는 현미경 사진 속의 cell과 계산표에서 비어 있는 cell이 같은 o200k_base 번호 4206으로 임베딩 표의 동일한 초기 좌표 행을 조회합니다. 2막에서는 앞선 단서만 참고하는 어텐션으로 두 문장의 cell 좌표가 생물학 문맥과 표 문맥으로 나뉩니다. 3막에서는 달라진 좌표가 막과 핵 대 행과 열로 다음 후보를 바꾸며, K562 개입 표적 예측에서 Geneformer 어텐션 AUROC 0.704와 단순 상관 0.703을 대비해 높은 어텐션이 인과 증명이 아님을 보입니다.',
   })
 })()
 </script>
