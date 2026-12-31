@@ -56,8 +56,8 @@
 
 **그림 17-4. AlphaGenome의 가상 변이 스캔(ISM)과 자료가 많은 세포주 대 표적 조직 사이의 분포 이동.** (a) 기준 DNA 서열의 염기를 한 글자씩 바꾸어 변이 전후의 발현량과 chromatin accessibility 출력 차이를 계산하고 실험 우선순위를 매기는 ISM 절차([Avsec et al. 2026](https://doi.org/10.1038/s41586-025-10014-0), [링크](https://joonanlab.github.io/notes/ism-alphagenom-foundation-model)). (b) 공개 측정 자료가 집중된 K562 백혈병 세포주와 실제 답을 알고 싶은 태아 뇌 신경세포, 환자 1차 조직, 오가노이드 사이의 분포 이동 간극([링크](https://joonanlab.github.io/notes/alphagenom-k562-limitations)).
 
-<iframe src="../assets/animations/ch17-ism-celltype-shift.html?v=2" title="DNA 토큰화, AlphaGenome 가상 변이 스캔(ISM), 그리고 K562 대 태아 뇌 세포 분포 이동" loading="lazy" style="display:block;width:100%;height:560px;margin:1.5em 0 1em;border:0">
+<iframe src="../assets/animations/ch17-ism-celltype-shift.html?v=3" title="AlphaGenome 가상 변이 스캔(ISM)과 K562 대 태아 뇌 세포 분포 이동" loading="lazy" style="display:block;width:100%;height:597px;margin:1.5em 0 1em;border:0">
 
-![DNA 토큰화, AlphaGenome 가상 변이 스캔(ISM), 그리고 K562 대 태아 뇌 세포 분포 이동](../assets/animations/ch17-ism-celltype-shift.png)
+![AlphaGenome 가상 변이 스캔(ISM)과 K562 대 태아 뇌 세포 분포 이동](../assets/animations/ch17-ism-celltype-shift.png)
 
 </iframe>
