@@ -10,7 +10,7 @@
 
 원본 논문 파일은 그대로 남아 있어도 앞선 해석과 수정 이유는 대화 창과 함께 사라집니다. 똑같은 검색 도구를 쓰더라도 비교표와 수정 근거를 별도 파일로 관리하는 팀과 그렇지 않은 팀을 나란히 놓아 보겠습니다. 첫 주에 두 팀 모두 `TP53` 관련 논문 두 편을 검색해 세포주와 관찰 시점이 다르다는 사실을 찾아냈습니다. 다음 주에 후속 논문이 추가되어 같은 주제를 다시 질의하면 두 팀의 검색 엔진은 똑같은 문헌 조각을 다시 불러옵니다. 그러나 비교표를 저장하지 않은 팀은 지난주에 이미 대조했던 실험 조건 차이와 반증 판단을 원문 조각에서 처음부터 다시 추려 내야 합니다. 반면 비교표와 수정 근거를 유지한 팀은 새 논문의 결과만 기존 표의 해당 행과 바로 대조하면 됩니다. 같은 자료를 두고도 한쪽은 매번 원점에서 출발하고 다른 쪽은 이전 판단 위에서 다음 단계로 나아갑니다. 아래 애니메이션은 이전 해석을 저장하지 않는 기본적인 일회성 RAG 운영과 읽기 전용 원본 위에서 위키 문서와 수정 근거를 누적하는 LLM-Wiki의 시간 변화를 나란히 비교합니다. 검색의 반복을 지식의 축적으로 바꾸는 분기점입니다.
 
-<iframe src="../assets/animations/ch09-rag-vs-llm-wiki.html?v=2" title="일회성 검색 RAG 운영과 축적형 LLM-Wiki의 시간 변화 및 3계층 격리 비교" loading="lazy" style="display:block;width:100%;height:560px;margin:1.5em 0 1em;border:0">
+<iframe src="../assets/animations/ch09-rag-vs-llm-wiki.html?v=3" title="일회성 검색 RAG 운영과 축적형 LLM-Wiki의 시간 변화 및 3계층 격리 비교" loading="lazy" style="display:block;width:100%;height:587px;margin:1.5em 0 1em;border:0">
 
 ![일회성 검색 RAG 운영과 축적형 LLM-Wiki의 시간 변화 및 3계층 격리 비교](../assets/animations/ch09-rag-vs-llm-wiki.png)
 
