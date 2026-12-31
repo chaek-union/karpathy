@@ -6,347 +6,184 @@
 <title>원자료를 한곳에 모으지 않고 공통 신약 AI 모델을 갱신하는 연합학습 원리</title>
 </head>
 <body>
-<noscript><img src="ch16-federated-learning-pharma.png" alt="세 기관의 분리된 보관 환경에서 원자료를 한곳에 모으지 않고 가중치 업데이트만 중앙 집계해 공통 신약 예측 모델을 갱신하는 연합학습" style="width:100%"></noscript>
+<noscript><img src="ch16-federated-learning-pharma.png" alt="하단 세 기관의 원형 성벽 금고 안에 독성과 안전 분자 270개가 분리 보관된 채 원자료는 반출되지 않고, 각 기관의 가중치 업데이트 파동만 중앙 상단의 3차원 화학 공간 예측 지형으로 비행해 집계되면서 평탄하던 지형이 세 기관 영역의 독성 봉우리와 안전 계곡을 모두 포착한 입체 지형으로 완성되는 제약 연합학습" style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="solid.js"></script>
 <script>
 /*
- * 16장. 원자료를 한곳에 모으지 않고 공통 모델을 갱신하는 제약 연합학습(Federated Learning).
+ * 26장. 원자료를 한곳에 모으지 않고 가중치 업데이트만 집계해 공통 3차원 예측 지형을 완성하는 제약 연합학습.
  *
- * 하단 3개 기관 환경(기관 A, B, C)에는 각 기관의 화합물과 독성 실측 표가 분리 보관되어 있다.
- * 원자료는 중앙으로 이동하지 않는다.
- * 대신 각 기관은 자체 또는 신뢰 호스팅 환경에서 학습한 가중치 업데이트(색깔 숫자 막대)만 중앙 집계 허브로 올려보낸다.
- * 중앙 허브가 세 가중치를 합쳐 갱신된 공통 예측 모델을 내려보내며 2회전 반복하는 과정을 보여 준다.
+ * 하단 3개 원형 성벽 금고(기관 A, 기관 B, 기관 C)에 각 90개씩 총 270개 분자 원자료(안전 청록, 독성 산호)가
+ * 분리 보관된다. 초반(0~4.2초) 원자료가 붉은 보안 경계 고리를 넘지 못하고 되돌아가며 비집중 원칙을 보여 준다.
+ * 라운드 1과 라운드 2의 국소 학습 뒤 원자료 대신 가중치 업데이트 파동 입자만 중앙 상단의 3차원 화학 공간
+ * 예측 지형으로 비행해 집계되고, 평탄하던 지형이 세 기관의 독성 봉우리와 안전 계곡을 모두 포착한 입체 지형으로
+ * 실시간 융기한 뒤 갱신된 공통 모델 파동이 각 금고로 재배포된다.
+ * 계산과 입체 렌더링은 C++(ch16-federated-learning-pharma.wasm)가 수행하고 이 파일은 글자를 얹는다.
+ * 시각(초)과 글자 자리(at)는 joonan30/chaek:karpathy/part7/chapter26/ch16-federated-learning-pharma-cpp/와 같다.
  */
 (() => {
-  const { clamp, mix, phase, flash } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const DEEP = [214, 150, 20]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const GREEN = [58, 142, 128]
-  const PURPLE = [150, 112, 168]
-  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const END = 30.0
 
-  const END = 30
-  let P
+  function words(pen, time, view, k, at, P) {
+    const { narrow, W, H } = P
+    const { C, say } = k
+    const head = { size: narrow ? 11.5 : 13, weight: 700 }
+    const small = { size: narrow ? 10 : 11, weight: 600 }
+    const sub = { size: 9.5, weight: 600 }
 
-  function setup(view) {
-    const { narrow } = view
-    const W = narrow ? 350 : 722
-    const H = narrow ? 650 : 474
-    if (!narrow) {
-      P = {
-        W, H, narrow, font: view.font,
-        hub: [152, 16, 418, 128],
-        fenceY: 224,
-        servers: [
-          { box: [18, 248, 218, 158], col: BLUE, name: ['기관 A 환경', 'Site A Environment'], sub: ['ADME 실측 자료', 'ADME assays'] },
-          { box: [252, 248, 218, 158], col: TEAL, name: ['기관 B 환경', 'Site B Environment'], sub: ['항체 실측 자료', 'Antibody data'] },
-          { box: [486, 248, 218, 158], col: GREEN, name: ['기관 C 환경', 'Site C Environment'], sub: ['후보 독성 자료', 'Toxicity assays'] },
-        ],
-        bar: [16, 418, 690, 44],
-      }
-    } else {
-      P = {
-        W, H, narrow, font: view.font,
-        hub: [12, 12, 326, 152],
-        fenceY: 248,
-        servers: [
-          { box: [12, 272, 104, 156], col: BLUE, name: ['기관 A', 'Site A'], sub: ['ADME', 'ADME'] },
-          { box: [123, 272, 104, 156], col: TEAL, name: ['기관 B', 'Site B'], sub: ['항체 자료', 'Antibody'] },
-          { box: [234, 272, 104, 156], col: GREEN, name: ['기관 C', 'Site C'], sub: ['독성 자료', 'Toxicity'] },
-        ],
-        bar: [12, 594, 326, 46],
-        scoreCard: [12, 442, 326, 138],
-      }
+    const pBarrier = at[0]
+    const pLoc1 = at[1]
+    const pUp1 = at[2]
+    const pMorph1 = at[3]
+    const pDn1 = at[4]
+    const pLoc2 = at[5]
+    const pUp2 = at[6]
+    const pMorph2 = at[7]
+    const pDn2 = at[8]
+    const reveal = at[9]
+
+    const round = time >= 16.5 ? 2 : time >= 4.2 ? 1 : 0
+
+    // 상단 제목 및 현재 단계 표시 (상자나 카드 없이 직접 얹기)
+    say('제약 연합학습: 원자료 비이동과 3차원 예측 지형 통합', narrow ? 10 : 14, narrow ? 20 : 22, 1, { ...head, color: C.MODEL })
+    let statusTxt = '초기 상태: 3개 금고에 분자 270개 분리 보관'
+    let statusCol = C.MUTED
+    if (pBarrier > 0.12 && time < 4.2) {
+      statusTxt = '원자료 반출 차단 (붉은 경계 내 보관)'
+      statusCol = C.RISK
+    } else if ((pLoc1 > 0.02 && pLoc1 < 0.98) || (pLoc2 > 0.02 && pLoc2 < 0.98)) {
+      statusTxt = `라운드 ${round}: 각 기관 내부 국소 학습 스캔`
+      statusCol = C.HUMAN
+    } else if ((pUp1 > 0.02 && pUp1 < 0.98) || (pUp2 > 0.02 && pUp2 < 0.98)) {
+      statusTxt = `라운드 ${round}: 가중치 업데이트 파동만 중앙 집계`
+      statusCol = C.MODEL
+    } else if ((pDn1 > 0.02 && pDn1 < 0.98) || (pDn2 > 0.02 && pDn2 < 0.98)) {
+      statusTxt = `라운드 ${round}: 갱신된 공통 예측 모델 재배포`
+      statusCol = C.BIO
+    } else if (time >= 27.5) {
+      statusTxt = '라운드 2 완료: 3개 화학 영역 지형 통합 (모의)'
+      statusCol = C.BIO
     }
-  }
-
-  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
-    if (alpha <= 0) return
-    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
-    pen.textAlign = align
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
-  }
-
-  function card(pen, [x, y, w, h], tint) {
-    pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.16)'
-    pen.shadowBlur = 9
-    pen.shadowOffsetY = 2.5
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, 10)
-    pen.fill()
-    pen.restore()
-    pen.strokeStyle = rgba(tint, 0.42)
-    pen.lineWidth = 1.2
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, 10)
-    pen.stroke()
-  }
-
-  /** 자물쇠 아이콘 */
-  function drawLock(pen, cx, cy, col = CORAL) {
-    pen.save()
-    pen.translate(cx, cy)
-    pen.strokeStyle = rgba(col, 0.95)
-    pen.lineWidth = 2.2
-    pen.beginPath()
-    pen.arc(0, -5, 5.2, Math.PI, 0)
-    pen.stroke()
-    pen.fillStyle = rgba(col, 0.95)
-    pen.beginPath()
-    pen.roundRect(-7.5, -5, 15, 12, 3)
-    pen.fill()
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.arc(0, 1, 1.8, 0, Math.PI * 2)
-    pen.fill()
-    pen.restore()
-  }
-
-  /** 색깔 가중치 업데이트 벡터 스트립 (원본 데이터 대신 전송되는 숫자 덩어리) */
-  function drawWeightStrip(pen, cx, cy, cols, alpha = 1) {
-    if (alpha <= 0) return
-    pen.save()
-    pen.globalAlpha *= alpha
-    const cw = 9
-    const ch = 12
-    const x0 = cx - (cols.length * cw) / 2
-    cols.forEach((c, i) => {
-      pen.fillStyle = rgba(c, 0.9)
-      pen.strokeStyle = rgba(INK, 0.7)
-      pen.lineWidth = 0.8
-      pen.fillRect(x0 + i * cw, cy - ch / 2, cw, ch)
-      pen.strokeRect(x0 + i * cw, cy - ch / 2, cw, ch)
-    })
-    pen.restore()
-  }
-
-  /** 사내 기밀 분자 데이터 시트 */
-  function drawRawSheet(pen, cx, cy, col, alpha = 1) {
-    pen.save()
-    pen.globalAlpha *= alpha
-    pen.fillStyle = rgba(col, 0.14)
-    pen.strokeStyle = rgba(col, 0.85)
-    pen.lineWidth = 1.2
-    pen.beginPath()
-    pen.roundRect(cx - 17, cy - 13, 34, 26, 4)
-    pen.fill()
-    pen.stroke()
-    // 작은 육각형 분자 + 데이터 줄
-    pen.strokeStyle = rgba(INK, 0.65)
-    pen.lineWidth = 1.1
-    pen.beginPath()
-    pen.moveTo(cx - 10, cy - 4)
-    pen.lineTo(cx + 10, cy - 4)
-    pen.moveTo(cx - 10, cy + 2)
-    pen.lineTo(cx + 6, cy + 2)
-    pen.moveTo(cx - 10, cy + 8)
-    pen.lineTo(cx + 11, cy + 8)
-    pen.stroke()
-    pen.restore()
-  }
-
-  function paintHub(pen, time, round, acc, aggFlash, view) {
-    const [x, y, w, h] = P.hub
-    card(pen, P.hub, PURPLE)
-    if (aggFlash > 0) {
-      pen.fillStyle = rgba(MARK, 0.3 * aggFlash)
-      pen.beginPath()
-      pen.roundRect(x + 5, y + 5, w - 10, h - 10, 8)
-      pen.fill()
-    }
-    txt(pen, x + w / 2, y + 23, view.L('중앙 가중치 집계 모델 (연합학습 허브)', 'Central Weight Aggregator (Federated Hub)'), 1, { size: 12, weight: 600, align: 'center', color: PURPLE })
-
-    // 통합 가중치 스트립
-    const cols = round >= 2 ? [GREEN, TEAL, BLUE, PURPLE, GREEN] : round >= 1 ? [BLUE, TEAL, GREEN, DEEP, BLUE] : [INK, BLUE, INK, BLUE, INK]
-    drawWeightStrip(pen, x + (P.narrow ? w * 0.5 : w * 0.28), y + (P.narrow ? 56 : 74), cols, 1)
-    txt(pen, x + (P.narrow ? w * 0.5 : w * 0.28), y + (P.narrow ? 78 : 98), view.L(`공통 모델 가중치 (라운드 ${round})`, `Shared weights (Round ${round})`), 1, { size: 11, align: 'center', color: INK })
-
-    // 공통 모델 갱신 진행 게이지 (모의 예시)
-    const gx = P.narrow ? x + 20 : x + w * 0.54
-    const gy = P.narrow ? y + 98 : y + 52
-    const gw = P.narrow ? w - 40 : w * 0.4
-    txt(pen, gx, gy, view.L('공통 모델 가중치 갱신 (모의)', 'Shared model update (simulated)'), 1, { size: 11, color: TEAL })
-    pen.fillStyle = rgba(INK, 0.1)
-    pen.beginPath()
-    pen.roundRect(gx, gy + 8, gw, 16, 5)
-    pen.fill()
-    pen.fillStyle = rgba(GREEN, 0.88)
-    pen.beginPath()
-    pen.roundRect(gx, gy + 8, gw * acc, 16, 5)
-    pen.fill()
-    txt(pen, gx + gw, gy + 40, view.L(`라운드 ${round} 집계 반영 (모의)`, `Round ${round} weights merged (sim)`), 1, { size: 11, weight: 600, align: 'right', color: TEAL })
-  }
-
-  function paint(pen, time, view) {
-    const { W, H, hub, fenceY, servers, bar } = P
-    pen.fillStyle = '#e9eeee'
-    pen.fillRect(0, 0, W, H)
-
-    // 2개 연합학습 라운드 타임라인:
-    // 0.0~4.0: 원본 데이터 외부 반출 차단 시연
-    // 4.0~7.5: 라운드 1 사내 로컬 학습
-    // 7.5~11.5: 라운드 1 가중치 스트립 중앙 업로드
-    // 11.5~15.0: 중앙 집계 + 공통 모델 1차 배포
-    // 16.0~19.5: 라운드 2 사내 로컬 학습
-    // 19.5~23.5: 라운드 2 가중치 스트립 중앙 업로드
-    // 23.5~27.5: 중앙 집계 + 공통 모델 2차 배포 (최고 성능 도달)
-    const blockDemo = phase(time, 1.0, 3.6)
-    const loc1 = phase(time, 4.0, 7.2)
-    const up1 = phase(time, 7.4, 11.0)
-    const dn1 = phase(time, 12.2, 15.2)
-
-    const loc2 = phase(time, 16.0, 19.0)
-    const up2 = phase(time, 19.2, 22.8)
-    const dn2 = phase(time, 24.0, 27.0)
-
-    const aggFlash = Math.max(flash(time, 11.2, 1.2), flash(time, 23.0, 1.2))
-    const round = time >= 23.0 ? 2 : time >= 11.2 ? 1 : 0
-    const acc = mix(0.45, 0.68, phase(time, 11.2, 12.8)) + mix(0, 0.21, phase(time, 23.0, 24.8))
-
-    paintHub(pen, time, round, acc, aggFlash, view)
-
-    // 보안 경계선 (원본 데이터 외부 반출 차단)
-    pen.save()
-    pen.strokeStyle = rgba(CORAL, 0.8)
-    pen.lineWidth = 2
-    pen.setLineDash([7, 5])
-    pen.beginPath()
-    pen.moveTo(16, fenceY)
-    pen.lineTo(W - 16, fenceY)
-    pen.stroke()
-    pen.restore()
-
-    pen.fillStyle = rgba(CORAL, 0.92)
-    pen.beginPath()
-    pen.roundRect(W / 2 - 116, fenceY - 12, 232, 24, 12)
-    pen.fill()
-    txt(pen, W / 2, fenceY + 4, view.L('원자료 중앙 수집 없음', 'No central raw-data pooling'), 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
-
-    // 세 제약사 사내 서버
-    const hubBotY = hub[1] + hub[3]
-    const hubCx = hub[0] + hub[2] / 2
-    const stripSets = [
-      [BLUE, TEAL, DEEP],
-      [TEAL, GREEN, BLUE],
-      [GREEN, DEEP, TEAL],
-    ]
-
-    servers.forEach((sv, idx) => {
-      const [sx, sy, sw, sh] = sv.box
-      const scx = sx + sw / 2
-      card(pen, sv.box, sv.col)
-
-      // 로컬 학습 시 노란 형광
-      const training = (loc1 > 0 && loc1 < 1) || (loc2 > 0 && loc2 < 1)
-      if (training) {
-        pen.fillStyle = rgba(MARK, 0.22)
-        pen.beginPath()
-        pen.roundRect(sx + 5, sy + 5, sw - 10, sh - 10, 8)
-        pen.fill()
-      }
-
-      if (P.narrow) {
-        txt(pen, sx + 10, sy + 22, view.L(sv.name[0], sv.name[1]), 1, { size: 11, weight: 600, align: 'left', color: sv.col })
-        drawLock(pen, sx + sw - 14, sy + 19, CORAL)
-      } else {
-        txt(pen, scx, sy + 22, view.L(sv.name[0], sv.name[1]), 1, { size: 12, weight: 600, align: 'center', color: sv.col })
-        drawLock(pen, sx + sw - 18, sy + 20, CORAL)
-      }
-
-      // 기관 원자료 시트 (1~3.6초에 경계선까지 올라갔다 돌아와 비집중 원칙 시연)
-      const bounce = idx === 1 && blockDemo > 0 && blockDemo < 1 ? Math.sin(blockDemo * Math.PI) * 32 : 0
-      drawRawSheet(pen, scx - (P.narrow ? 0 : 34), sy + 70 - bounce, sv.col, 1)
-      if (bounce > 16) {
-        txt(pen, scx, fenceY - 18, view.L('원자료 비이동', 'Raw data stays'), 1, { size: 11, weight: 600, align: 'center', color: CORAL })
-      }
-      if (!P.narrow) {
-        txt(pen, scx + 36, sy + 64, view.L(sv.sub[0], sv.sub[1]), 1, { size: 11, align: 'center', color: INK })
-        txt(pen, scx + 36, sy + 82, view.L('원자료 분리 보관', 'Kept separate'), 1, { size: 11, align: 'center', color: CORAL })
-      } else {
-        txt(pen, scx, sy + 104, view.L(sv.sub[0], sv.sub[1]), 1, { size: 11, align: 'center', color: INK })
-      }
-
-      // 사내 모델 가중치 표시
-      const localDone = training ? (loc2 > 0 ? loc2 : loc1) : 1
-      drawWeightStrip(pen, scx, sy + sh - 24, stripSets[idx], 0.4 + 0.6 * localDone)
-
-      // 연결선 (가중치만 통과)
-      const targetX = hubCx + (idx - 1) * (P.narrow ? 72 : 112)
-      pen.strokeStyle = rgba(sv.col, 0.38)
-      pen.lineWidth = 1.6
-      pen.beginPath()
-      pen.moveTo(scx, sy)
-      pen.lineTo(targetX, hubBotY)
-      pen.stroke()
-
-      // 업로드 펄스 (가중치 스트립만 위로 이동)
-      const up = up2 > 0 && up2 < 1 ? up2 : up1 > 0 && up1 < 1 ? up1 : 0
-      if (up > 0) {
-        const wx = mix(scx, targetX, up)
-        const wy = mix(sy - 4, hubBotY + 8, up)
-        drawWeightStrip(pen, wx, wy, stripSets[idx], 1)
-      }
-      // 다운로드 펄스 (개선된 공통 가중치 아래로 배포, 종료 정지 그림에서는 경계 위 중계 상태로 표시)
-      const dn = dn2 > 0 && dn2 < 1 ? dn2 : dn1 > 0 && dn1 < 1 ? dn1 : 0
-      if (dn > 0) {
-        const wx = mix(targetX, scx, dn)
-        const wy = mix(hubBotY + 8, sy - 4, dn)
-        drawWeightStrip(pen, wx, wy, [GREEN, TEAL, PURPLE], 1)
-      } else if (time >= 27.0) {
-        const wx = mix(scx, targetX, 0.58)
-        const wy = mix(sy - 4, hubBotY + 8, 0.58)
-        drawWeightStrip(pen, wx, wy, stripSets[idx], 0.92)
-      }
+    say(statusTxt, narrow ? W - 10 : W - 14, narrow ? 35 : 22, 1, {
+      size: narrow ? 10 : 11.2,
+      weight: 600,
+      align: 'right',
+      color: statusCol,
     })
 
-    // 좁은 화면 전용 안내 카드
-    if (P.narrow && P.scoreCard) {
-      card(pen, P.scoreCard, TEAL)
-      txt(pen, P.scoreCard[0] + P.scoreCard[2] / 2, P.scoreCard[1] + 28, view.L('연합학습 핵심 원칙', 'Core Federated Principle'), 1, { size: 12, weight: 600, align: 'center', color: TEAL })
-      txt(pen, P.scoreCard[0] + P.scoreCard[2] / 2, P.scoreCard[1] + 56, view.L('1. 각 기관 원자료를 한곳에 모으지 않음', '1. Raw assays are not pooled centrally'), 1, { size: 11, align: 'center' })
-      txt(pen, P.scoreCard[0] + P.scoreCard[2] / 2, P.scoreCard[1] + 82, view.L('2. 학습된 가중치 업데이트만 중앙 집계', '2. Only weight updates are aggregated'), 1, { size: 11, align: 'center' })
-      txt(pen, P.scoreCard[0] + P.scoreCard[2] / 2, P.scoreCard[1] + 108, view.L('3. 갱신된 공통 모델을 각 기관에 배포', '3. Updated shared model returns to sites'), 1, { size: 11, align: 'center', color: GREEN })
+    // 중앙 3차원 예측 지형 설명 라벨
+    const surfLabel =
+      reveal < 0.15
+        ? '공통 예측 지형 (미학습 평면)'
+        : reveal < 0.72
+          ? '공통 예측 지형 (라운드 1 윤곽 융기)'
+          : '공통 독성 및 안전 예측 지형 (3기관 통합)'
+    say(surfLabel, W * 0.5, narrow ? 58 : 40, 1, {
+      size: narrow ? 10.5 : 11.5,
+      weight: 700,
+      align: 'center',
+      color: reveal > 0.65 ? C.BIO : C.MODEL,
+      halo: 4,
+    })
+    say('높은 산호 봉우리: 독성 위험   |   깊은 청록 계곡: 안전 영역', W * 0.5, narrow ? 74 : 54, 1, {
+      size: narrow ? 9.5 : 10.2,
+      weight: 500,
+      align: 'center',
+      color: C.MUTED,
+      halo: 4,
+    })
+
+    // 세 기관 화학 영역 봉우리 비콘 라벨 (지형이 충분히 융기한 뒤 표시)
+    if (reveal > 0.45) {
+      const aPeak = Math.min(1, (reveal - 0.45) / 0.35)
+      say('A 간독성 봉우리', at[24], at[25] - 2, aPeak, { size: narrow ? 9.5 : 10.2, weight: 700, align: 'center', color: C.MODEL, halo: 4 })
+      say('B 심장독성 능선', at[26], at[27] - 2, aPeak, { size: narrow ? 9.5 : 10.2, weight: 700, align: 'center', color: C.BIO, halo: 4 })
+      say('C 대사절벽', at[28], at[29] - 2, aPeak, { size: narrow ? 9.5 : 10.2, weight: 700, align: 'center', color: C.HUMAN, halo: 4 })
     }
 
-    // 하단 요약 바
-    card(pen, bar, TEAL)
-    const msg = P.narrow
-      ? time < 4.0
-        ? view.L('원자료는 기관별 환경에 분리 보관', 'Raw assays stay separated by site')
-        : time < 15.5
-          ? view.L('라운드 1: 가중치 변화량만 중앙 집계', 'Round 1: Upload weight updates only')
-          : view.L('원자료 비집중으로 공통 모델 갱신', 'Updates shared model without pooling')
-      : time < 4.0
-        ? view.L('각 기관의 화합물과 독성 원자료는 한곳에 모으지 않고 분리된 환경에 보관한다', 'Compound and toxicity raw assays stay separated rather than centrally pooled')
-        : time < 15.5
-          ? view.L('라운드 1: 각 기관 학습 뒤 가중치 업데이트만 중앙 집계해 공통 모델을 갱신한다', 'Round 1: Only weight updates upload to update the shared model')
-          : view.L('라운드 2 반복으로 원자료를 한곳에 모으지 않고 공통 예측 모델을 갱신한다', 'Round 2 updates the shared predictive model without pooling raw data')
-    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, msg, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
+    // 초반 반출 차단 강조 라벨
+    if (pBarrier > 0.25 && time < 4.3) {
+      say('원자료 외부 반출 차단', at[36], at[37] - 4, pBarrier, {
+        size: narrow ? 10 : 11,
+        weight: 700,
+        align: 'center',
+        color: C.RISK,
+        halo: 4,
+      })
+    }
+
+    // 가중치 비행 중 흐름 안내
+    if ((pUp1 > 0.12 && pUp1 < 0.88) || (pUp2 > 0.12 && pUp2 < 0.88)) {
+      say('가중치 업데이트 파동 상승', at[22], at[23] + 18, 1, {
+        size: narrow ? 10 : 11,
+        weight: 700,
+        align: 'center',
+        color: C.MODEL,
+        halo: 4,
+      })
+    } else if ((pDn1 > 0.12 && pDn1 < 0.88) || (pDn2 > 0.12 && pDn2 < 0.88)) {
+      say('공통 모델 가중치 재배포', at[22], at[23] + 18, 1, {
+        size: narrow ? 10 : 11,
+        weight: 700,
+        align: 'center',
+        color: C.BIO,
+        halo: 4,
+      })
+    } else if (time >= 27.6) {
+      say('가중치만 교환 (원자료 반출 0건)', at[22], at[23] + 18, 1, {
+        size: narrow ? 10 : 10.8,
+        weight: 700,
+        align: 'center',
+        color: C.BIO,
+        halo: 4,
+      })
+    }
+
+    // 하단 3개 원형 금고 이름표
+    const siteNames = narrow
+      ? ['기관 A', '기관 B', '기관 C']
+      : ['기관 A 금고 (독성 분자 90개)', '기관 B 금고 (약동학 분자 90개)', '기관 C 금고 (화합물 분자 90개)']
+    const siteSubs = narrow ? ['독성 90개', '약동학 90개', '화합물 90개'] : ['원자료 분리 보관', '원자료 분리 보관', '원자료 분리 보관']
+    const siteCols = [C.MODEL, C.BIO, C.HUMAN]
+    const idxPos = [30, 32, 34]
+    for (let s = 0; s < 3; s++) {
+      const sx = at[idxPos[s]]
+      const sy = at[idxPos[s] + 1] + (narrow ? 12 : 10)
+      say(siteNames[s], sx, sy, 1, { ...small, align: 'center', color: siteCols[s], halo: 4 })
+      say(siteSubs[s], sx, sy + (narrow ? 13 : 14), 1, { ...sub, align: 'center', color: C.MUTED, halo: 4 })
+    }
+
+    // 최하단 한 줄 정리
+    const footY = narrow ? H - 14 : H - 12
+    const footMsg =
+      time < 4.2
+        ? '세 제약사의 화합물과 독성 분자 270개는 붉은 보안 경계 안 금고에 분리 보관된다'
+        : time < 16.5
+          ? '라운드 1: 원자료는 머물고 가중치 파동만 올라가 공통 지형의 1차 윤곽을 세운다'
+          : '라운드 2: 원자료 중앙 수집 없이 세 기관 영역의 독성 봉우리와 안전 계곡을 통합한다 (모의)'
+    say(footMsg, W * 0.5, footY, 1, {
+      size: narrow ? 9.5 : 10.6,
+      weight: 600,
+      align: 'center',
+      color: time >= 25.0 ? C.BIO : C.INK,
+    })
   }
 
-  conceptAnimation({
+  solidAnimation({
+    wasm: 'ch16-federated-learning-pharma.wasm?v=2',
+    picture: 'ch16-federated-learning-pharma.png',
+    describe: '하단 세 원형 금고에 분자 270개를 분리 보관한 채 가중치 업데이트 파동만 중앙 3차원 예측 지형으로 비행해 집계하는 제약 연합학습',
+    sizes: [[722, 500], [350, 676]],
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 650] : [722, 474]),
-    setup,
-    paint,
-    caption(time, { L }) {
-      if (time < 4.0) return L('신약 개발에 필요한 화합물과 독성 원자료는 각 기관의 분리된 환경에 보관되어 중앙으로 모이지 않는다.', 'Compound and toxicity raw assays stay in each institution\'s separate environment rather than being pooled centrally.')
-      if (time < 11.5) return L('연합학습에서는 각 기관이 자체 또는 신뢰 호스팅 환경에서 모델을 학습한 뒤 원자료 대신 가중치 업데이트만 중앙으로 보낸다.', 'In federated learning, each site trains in its own or a trusted hosted environment and sends only weight updates.')
-      if (time < 22.8) return L('중앙 허브가 세 기관의 가중치를 합쳐 갱신된 공통 예측 모델을 내려보내며 다음 라운드를 이어 간다.', 'The central hub merges the weights and returns an updated shared model for the next round.')
-      return L('원자료를 한곳에 모으지 않고 여러 기관의 학습 결과를 모아 공통 모델을 갱신하는 것이 제약 연합학습의 원리다(모의 데이터).', 'Federated learning updates a shared model across institutions without pooling raw experimental data (simulated data).')
+    words,
+    caption: (time) => {
+      if (time < 4.2) return '신약 개발에 필요한 화합물과 독성 분자 원자료 270개는 각 기관의 성벽 금고 안에 분리 보관되어 중앙으로 나가지 못한다.'
+      if (time < 13.4) return '라운드 1에서 각 기관은 내부 자료로 모델을 따로 학습한 뒤 원자료 대신 가중치 업데이트 파동만 중앙의 3차원 예측 지형으로 올려보낸다.'
+      if (time < 16.6) return '세 기관의 가중치가 합쳐져 중앙 예측 지형의 1차 윤곽이 올라오고 갱신된 공통 가중치 파동이 각 기관으로 재배포된다.'
+      if (time < 25.4) return '라운드 2를 반복하며 각 기관이 놓친 미세 독성 절벽과 안전 계곡의 가중치 업데이트가 다시 중앙 3차원 지형에 통합된다.'
+      return '원자료 반출 없이 세 기관의 화학 영역을 포착한 공통 예측 지형이 완성되며, 기관 간 측정 규격 차이와 미관측 항목은 별도로 다루어야 한다(모의 데이터).'
     },
-    alt: ({ L }) =>
-      L(
-        '세 기관의 분리된 환경에서 화합물과 독성 원자료는 중앙으로 모으지 않고, 학습된 가중치 스트립만 중앙 집계 허브로 모여 갱신된 공통 예측 모델이 재배포되는 연합학습 2회전 과정',
-        'Two rounds of pharmaceutical federated learning where raw assay data are not centrally pooled while only model weight strips travel to and from a central aggregator.'
-      ),
+    alt: () => '하단 세 기관의 원형 성벽 금고 안에 분자 원자료 270개가 분리 보관된 채 원자료는 반출되지 않고, 각 기관의 가중치 업데이트 파동만 중앙 상단의 3차원 화학 공간 예측 지형으로 비행해 집계되면서 세 기관 영역의 독성 봉우리와 안전 계곡이 실시간 융기하는 제약 연합학습',
   })
 })()
 </script>
