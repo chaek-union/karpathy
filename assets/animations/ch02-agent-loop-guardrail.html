@@ -3,634 +3,787 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>에이전트 반복 실험 루프와 작업 경계</title>
+<title>고정 평가 기준 위에서 도는 에이전트 반복 루프와 아침 검토</title>
 </head>
 <body>
-<noscript><img src="ch02-agent-loop-guardrail.png" alt="자물쇠가 걸린 읽기 전용 prepare.py와 수정 가능한 train.py 사이에서 AI 에이전트가 오류를 고쳐 점수를 올리고 경계 차단과 사람 검토를 거치는 과정" style="width:100%"></noscript>
+<noscript><img src="ch02-agent-loop-guardrail.png" alt="고정 평가 파일 prepare.py의 잠금 경계를 지킨 채 AI 에이전트가 train.py를 수정해 예측 오차 val_bpb를 비교하고 악화된 시도는 실패 이력을 남기고 되돌리며 경계 차단 뒤 사람이 아침 검토를 거쳐 소수 후보만 wet lab 배양 접시로 넘기는 흐름" style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="ch03-loop-parts.js"></script>
 <script>
 /*
- * 2장. AutoResearch와 코딩 에이전트의 경계 안 다단계 반복 루프.
+ * 3장. 고정 평가 기준 위에서 도는 에이전트 반복 루프와 아침 검토.
  *
- * 왼쪽에는 자물쇠가 걸린 읽기 전용 prepare.py(원본 데이터와 채점 기준)가 경계 너머에 보호되어 있다.
- * 가운데 AI 에이전트(robot)가 오른쪽 위 train.py를 수정해 콘솔에서 실행한다.
- * 1차 실행에서 열 이름 오류(Error, 빨강)가 나면 오류 줄에 노란 형광을 켜고 자동 수정한 뒤 재실행해
- * 점수를 올린다. 잠긴 prepare.py 수정을 시도하면 경계가 차단하고, 30~60분 단위로 사람이 검토한다.
+ * 1단계(0~10초): 고정 평가 파일(prepare.py 잠금), 연구 지침서(program.md), 실험 대상 코드(train.py) 세 역할 분리.
+ * 2단계(10~21초): train.py 수정과 모델 훈련 반복. 예측 오차 val_bpb(낮을수록 좋음) 개선 시 저장, 악화 시 실패 이력 기록 후 되돌림.
+ * 3단계(21~32초): 잠긴 prepare.py 접근 차단 후, 아침에 사람이 원본 잠금과 이력, 점수 재현을 확인하고 소수 후보만 wet lab 배양 접시로 투입.
+ * 로봇, 코딩 로봇, 연구자, 클립보드, 배양 접시는 ch03-loop-parts.js의 벡터 그림이다.
  */
 (() => {
   const { clamp, mix, phase } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const DEEP = [214, 150, 20]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const SAGE = [58, 142, 128]
+  const END = 32
+  const CUT1 = 10.0
+  const CUT2 = 21.0
+
+  const WHITE = [255, 255, 255]
+  const INK = [34, 48, 78]
+  const SOFT = [92, 106, 136]
+  const NAVY = [34, 51, 92]
+  const NAVY2 = [60, 84, 136]
+  const PALE = [201, 217, 238]
+  const SKY = [140, 203, 221]
+  const TEAL = [38, 146, 126]
+  const MINT = [205, 235, 227]
+  const AMBER = [233, 162, 59]
+  const AMBER_DARK = [196, 124, 24]
+  const CREAM = [251, 231, 191]
+  const CORAL = [208, 94, 70]
   const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
-  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const ACT_COL = [NAVY2, TEAL, AMBER_DARK]
+
+  const rgb = (c, a = 1) => `rgba(${c.map(Math.round).join(',')},${a})`
+  const tint = (c, d, k) => c.map((v, i) => v + (d[i] - v) * k)
   const lit = (time, from, to) => phase(time, from, from + 0.28) * (1 - phase(time, to, to + 0.45))
 
-  const END = 32
+  const RUNS = [
+    { id: '기준', val: 1.12, at: 10.4, status: 'base', badge: '', col: NAVY2, log: '기준 1.12' },
+    { id: '1차', val: 1.04, at: 12.2, status: 'keep', badge: '개선 저장', col: TEAL, log: '1차 1.04 저장' },
+    { id: '2차', val: 1.18, at: 15.2, status: 'revert', badge: '악화 되돌림', col: CORAL, log: '2차 1.18 되돌림 기록' },
+    { id: '3차', val: 0.99, at: 18.2, status: 'keep', badge: '개선 저장', col: TEAL, log: '3차 0.99 저장' },
+  ]
 
   let P
+  const paths = {}
+  let cache = {}
 
-  function setup(view) {
-    const { narrow } = view
-    const W = narrow ? 350 : 722
-    const H = narrow ? 656 : 476
-
-    // 경계 배지("차단")가 왼쪽 문서 테두리와 겹치지 않도록 전용 통로 확보
-    const prepZone = narrow
-      ? { x: 10, y: 10, w: 132, h: 170 }
-      : { x: 14, y: 14, w: 186, h: 448 }
-    const prepDoc = narrow
-      ? { x: 16, y: 38, w: 120, h: 134 }
-      : { x: 24, y: 46, w: 166, h: 256 }
-    const barrierX = narrow ? 164 : 226
-
-    const progDoc = narrow
-      ? { x: 188, y: 12, w: 152, h: 48 }
-      : { x: 254, y: 20, w: 162, h: 72 }
-    const agent = narrow ? [264, 114] : [335, 178]
-    const human = narrow
-      ? { x: 10, y: 554, w: 330, h: 92 }
-      : { x: 254, y: 274, w: 162, h: 188 }
-
-    const trainDoc = narrow
-      ? { x: 10, y: 190, w: 330, h: 158 }
-      : { x: 432, y: 14, w: 276, h: 204 }
-    const termBox = narrow
-      ? { x: 10, y: 358, w: 164, h: 186 }
-      : { x: 432, y: 232, w: 276, h: 102 }
-    const chartBox = narrow
-      ? { x: 182, y: 358, w: 158, h: 186 }
-      : { x: 432, y: 344, w: 276, h: 118 }
-
-    P = { W, H, narrow, font: view.font, prepZone, prepDoc, barrierX, progDoc, agent, human, trainDoc, termBox, chartBox }
+  function sprite(name, w, dense) {
+    const [aw, ah, list] = LOOP_ART[name]
+    const px = Math.max(8, Math.ceil((w * dense) / 4) * 4)
+    const key = `${name}|${px}`
+    if (cache[key]) return cache[key]
+    paths[name] ??= list.map(([fill, line, d]) => [fill, line, new Path2D(d)])
+    const c = document.createElement('canvas')
+    c.width = px
+    c.height = Math.ceil((px * ah) / aw)
+    const p = c.getContext('2d')
+    p.scale(px / aw, px / aw)
+    p.lineWidth = 7
+    p.lineJoin = 'round'
+    for (const [fill, line, path] of paths[name]) {
+      if (fill) { p.fillStyle = fill; p.fill(path) }
+      if (line) { p.strokeStyle = line; p.stroke(path) }
+    }
+    return (cache[key] = c)
   }
-
-  /* ---- 도형 유틸 ---- */
-
-  function text(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
-    if (alpha <= 0) return
-    const sz = Math.max(11, size)
-    pen.font = `${weight} ${sz}px ${font}`
-    pen.textAlign = align
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
-  }
-
-  function paper(pen, x, y, w, h, r = 5, blur = 9) {
+  const ratio = (name) => LOOP_ART[name][1] / LOOP_ART[name][0]
+  function art(pen, name, x, y, w, { alpha = 1, turn = 0 } = {}) {
+    if (alpha <= 0.004 || w <= 0.5) return
+    const h = w * ratio(name)
     pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.19)'
-    pen.shadowBlur = blur
-    pen.shadowOffsetY = 2.5
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, r)
-    pen.fill()
+    pen.globalAlpha *= alpha
+    pen.translate(x, y)
+    if (turn) pen.rotate(turn)
+    pen.drawImage(sprite(name, w, P.dense), -w / 2, -h / 2, w, h)
     pen.restore()
-    pen.strokeStyle = 'rgba(38,56,58,0.18)'
-    pen.lineWidth = 0.8
+  }
+
+  /* ---- 기본 도형 ---- */
+
+  function text(pen, x, y, str, { size = 12, weight = 400, align = 'left', color = INK, font = P.font, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${font}`
+    pen.textAlign = align
+    pen.textBaseline = 'middle'
+    pen.fillStyle = rgb(color, alpha)
+    pen.fillText(str, x, y + 0.5)
+  }
+  function round(pen, x, y, w, h, r, fill) {
+    pen.fillStyle = fill
     pen.beginPath()
     pen.roundRect(x, y, w, h, r)
-    pen.stroke()
-  }
-
-  function dotAt(pen, x, y, r, color, alpha = 1) {
-    pen.fillStyle = rgba(color, alpha)
-    pen.beginPath()
-    pen.arc(x, y, r, 0, Math.PI * 2)
     pen.fill()
   }
-
-  function way(a, b, bend, t) {
-    const c = [(a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend]
+  function sheet(pen, x, y, w, h, r = 9, fill = '#fff', lift = 1) {
+    pen.save()
+    pen.shadowColor = `rgba(34,51,92,${0.18 * lift})`
+    pen.shadowBlur = 13 * P.dense
+    pen.shadowOffsetY = 3.5 * P.dense
+    round(pen, x, y, w, h, r, fill)
+    pen.restore()
+  }
+  function disc(pen, x, y, r, fill) {
+    pen.fillStyle = fill
+    pen.beginPath()
+    pen.arc(x, y, r, 0, 2 * Math.PI)
+    pen.fill()
+  }
+  function halo(pen, x, y, r, hue, a) {
+    if (a <= 0.004) return
+    const g = pen.createRadialGradient(x, y, 0, x, y, r)
+    g.addColorStop(0, rgb(tint(hue, WHITE, 0.4), 0.85 * a))
+    g.addColorStop(0.5, rgb(hue, 0.35 * a))
+    g.addColorStop(1, rgb(hue, 0))
+    disc(pen, x, y, r, g)
+  }
+  function shade(pen, x, y, rx, ry, a = 0.14) {
+    pen.fillStyle = rgb(NAVY, a)
+    pen.beginPath()
+    pen.ellipse(x, y, rx, ry, 0, 0, 2 * Math.PI)
+    pen.fill()
+  }
+  function pill(pen, x, y, str, hue, { size = 11.5, font = P.font, pad = 9, h = 21, align = 'center', alpha = 1, fg = WHITE } = {}) {
+    if (alpha <= 0.004) return 0
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.font = `600 ${Math.max(11, size)}px ${font}`
+    const w = pen.measureText(str).width + 2 * pad
+    const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x
+    round(pen, left, y - h / 2, w, h, h / 2, rgb(hue))
+    text(pen, left + w / 2, y, str, { size, weight: 600, font, align: 'center', color: fg })
+    pen.restore()
+    return w
+  }
+  function arc(a, b, bow, t) {
+    const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + bow]
     return [0, 1].map((i) => (1 - t) ** 2 * a[i] + 2 * t * (1 - t) * c[i] + t * t * b[i])
   }
-
-  function spark(pen, a, b, bend, t, color = DEEP) {
+  function comet(pen, a, b, bow, t, hue = AMBER) {
     if (t <= 0 || t >= 1) return
-    const e = phase(t, 0, 1)
-    for (let i = 0; i < 6; i++) {
-      const at = e - 0.045 * i
-      if (at < 0) break
-      const [x, y] = way(a, b, bend, at)
-      dotAt(pen, x, y, 4.1 - 0.5 * i, color, 0.92 - 0.14 * i)
+    for (let i = 8; i >= 0; i--) {
+      const u = t - 0.028 * i
+      if (u < 0) continue
+      const [x, y] = arc(a, b, bow, u)
+      disc(pen, x, y, 4.4 - 0.36 * i, rgb(hue, 0.95 - 0.095 * i))
     }
   }
-
-  /** 자물쇠 아이콘 */
-  function drawPadlock(pen, cx, cy, col = TEAL, shake = 0) {
+  function thread(pen, a, b, bow, hue, alpha, wide = 2.2, arrow = false) {
+    if (alpha <= 0.004) return
+    const cx = (a[0] + b[0]) / 2
+    const cy = (a[1] + b[1]) / 2 + bow
+    pen.strokeStyle = rgb(hue, alpha)
+    pen.lineWidth = wide
+    pen.lineCap = 'round'
+    pen.beginPath()
+    pen.moveTo(...a)
+    pen.quadraticCurveTo(cx, cy, ...b)
+    pen.stroke()
+    if (arrow) {
+      const ang = Math.atan2(b[1] - cy, b[0] - cx)
+      const len = 8.5
+      pen.fillStyle = rgb(hue, alpha)
+      pen.beginPath()
+      pen.moveTo(b[0], b[1])
+      pen.lineTo(b[0] - len * Math.cos(ang - 0.45), b[1] - len * Math.sin(ang - 0.45))
+      pen.lineTo(b[0] - len * Math.cos(ang + 0.45), b[1] - len * Math.sin(ang + 0.45))
+      pen.closePath()
+      pen.fill()
+    }
+  }
+  function check(pen, x, y, r) {
+    if (r <= 0.3) return
+    disc(pen, x, y, r + 1.4, '#fff')
+    disc(pen, x, y, r, rgb(TEAL))
+    pen.strokeStyle = '#fff'
+    pen.lineWidth = r * 0.28
+    pen.lineCap = pen.lineJoin = 'round'
+    pen.beginPath()
+    pen.moveTo(x - r * 0.42, y + r * 0.02)
+    pen.lineTo(x - r * 0.1, y + r * 0.34)
+    pen.lineTo(x + r * 0.45, y - r * 0.32)
+    pen.stroke()
+  }
+  function padlock(pen, cx, cy, col = NAVY2, shake = 0) {
     pen.save()
     pen.translate(cx + shake, cy)
-    pen.strokeStyle = rgba(col, 0.95)
-    pen.lineWidth = 2.2
+    pen.strokeStyle = rgb(col, 0.95)
+    pen.lineWidth = 2.4
     pen.beginPath()
-    pen.arc(0, -5, 5.5, Math.PI, 0)
+    pen.arc(0, -5, 5.6, Math.PI, 0)
     pen.stroke()
-    pen.fillStyle = rgba(col, 0.95)
+    pen.fillStyle = rgb(col, 0.95)
     pen.beginPath()
-    pen.roundRect(-8, -5, 16, 13, 3)
+    pen.roundRect(-8.2, -5, 16.4, 13.4, 3.2)
     pen.fill()
-    dotAt(pen, 0, 1, 2, [255, 255, 255])
+    disc(pen, 0, 1.4, 2.1, '#fff')
     pen.restore()
   }
 
-  /** AI 에이전트 로봇 (karpathy-wiki.html 동일 모양) */
-  function robot(pen, x, y, sc, time, busy, view) {
-    pen.save()
-    pen.translate(x, y + 1.5 * Math.sin(1.7 * time))
-    pen.scale(sc, sc)
-    if (busy > 0) {
-      pen.fillStyle = rgba(MARK, 0.42 * busy)
-      pen.beginPath()
-      pen.arc(0, 0, 39 + 2 * Math.sin(5 * time), 0, Math.PI * 2)
-      pen.fill()
+  /* ---- 배치 ---- */
+
+  function setup(view) {
+    const n = view.narrow
+    const W = n ? 350 : 722
+    const H = n ? 604 : 458
+    P = {
+      n, W, H, font: view.font,
+      dense: Math.min(3, window.devicePixelRatio || 1) * Math.max(1, document.querySelector('canvas').clientWidth / W || 1),
     }
-    pen.strokeStyle = rgba(TEAL, 1)
-    pen.lineWidth = 2
-    pen.beginPath()
-    pen.moveTo(0, -20)
-    pen.lineTo(0, -27)
-    pen.stroke()
-    dotAt(pen, 0, -29, 3, TEAL)
-    pen.fillStyle = rgba(TEAL, 1)
-    pen.beginPath()
-    pen.roundRect(-25, -20, 50, 38, 10)
-    pen.fill()
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(-19, -13, 38, 22, 7)
-    pen.fill()
-    const blink = Math.sin(time * 1.9) > 0.985 ? 0.15 : 1
-    pen.fillStyle = rgba(INK, 1)
-    for (const ex of [-8, 8]) {
-      pen.beginPath()
-      pen.ellipse(ex, -2, 2.7, 3.6 * blink, 0, 0, Math.PI * 2)
-      pen.fill()
-    }
-    pen.restore()
-    text(pen, x, y + 29 * sc + 13, view.L('AI 에이전트', 'AI agent'), 0.95, { size: 11.5, weight: 600, align: 'center' })
+    cache = {}
+    P.stage = n ? [8, 52, 334, 544] : [14, 66, 694, 380]
+    P.tabs = [0, 1, 2].map((i) => (n ? [8 + i * 112.5, 8, 109, 38] : [14 + i * 234, 12, 226, 46]))
   }
 
-  /* ---- 왼쪽: 잠긴 prepare.py 와 보호 경계 ---- */
+  /* ---- 상단 탭과 무대 ---- */
 
-  function drawProtected(pen, time, view) {
-    const { prepZone, prepDoc, barrierX, narrow } = P
-    const hit = lit(time, 23.8, 26.8)
-    const blockedEver = phase(time, 24.0, 24.6)
-    const shake = hit > 0 ? Math.sin(time * 38) * 2.5 * hit : 0
+  function tabs(pen, time) {
+    const names = [
+      ['1단계', '역할 분리와 잠금'],
+      ['2단계', '수정과 훈련, 되돌림'],
+      ['3단계', '경계 차단과 아침 검토'],
+    ]
+    const now = [
+      1 - phase(time, CUT1 - 0.3, CUT1 + 0.3),
+      phase(time, CUT1 - 0.3, CUT1 + 0.3) * (1 - phase(time, CUT2 - 0.3, CUT2 + 0.3)),
+      phase(time, CUT2 - 0.3, CUT2 + 0.3),
+    ]
+    P.tabs.forEach(([x, y, w, h], i) => {
+      const on = now[i]
+      round(pen, x, y, w, h, 10, 'rgba(255,255,255,0.52)')
+      if (on > 0.01) {
+        pen.save()
+        pen.globalAlpha = on
+        sheet(pen, x, y, w, h, 10, '#fff', 0.8)
+        round(pen, x + 12, y + h - 3, w - 24, 3, [3, 3, 0, 0], rgb(ACT_COL[i]))
+        pen.restore()
+      }
+      const r = P.n ? 0 : 15
+      if (r) {
+        const cx = x + 26
+        const cy = y + h / 2 - 1
+        disc(pen, cx, cy, r, rgb([PALE, MINT, CREAM][i]))
+        if (i === 0) padlock(pen, cx, cy + 1, NAVY2)
+        if (i === 1) {
+          pen.save(); pen.beginPath(); pen.arc(cx, cy, r, 0, 2 * Math.PI); pen.clip()
+          art(pen, 'robot-coding', cx + 1, cy + 2, 30)
+          pen.restore()
+        }
+        if (i === 2) {
+          pen.save(); pen.beginPath(); pen.arc(cx, cy, r, 0, 2 * Math.PI); pen.clip()
+          art(pen, 'inspector', cx, cy + 4, 28)
+          pen.restore()
+        }
+      }
+      const tx = P.n ? x + w / 2 : x + 50
+      const align = P.n ? 'center' : 'left'
+      text(pen, tx, y + h / 2 - (P.n ? 8 : 9), names[i][0], { size: P.n ? 11.5 : 13, weight: 600, color: tint(SOFT, INK, on), align })
+      text(pen, tx, y + h / 2 + (P.n ? 7.5 : 9), names[i][1], { size: P.n ? 11 : 12, color: tint(SOFT, ACT_COL[i], on), align })
+    })
+  }
 
+  function stage(pen, mixes) {
+    const [x, y, w, h] = P.stage
+    sheet(pen, x, y, w, h, 14, '#fff', 0.7)
     pen.save()
-    pen.fillStyle = hit > 0 ? rgba(CORAL, 0.08 + 0.08 * hit) : 'rgba(255,255,255,0.42)'
     pen.beginPath()
-    pen.roundRect(prepZone.x, prepZone.y, prepZone.w, prepZone.h, 12)
+    pen.roundRect(x, y, w, h, 14)
+    pen.clip()
+    const tone = [[226, 235, 247], [222, 241, 236], [252, 240, 216]]
+    const c = [0, 1, 2].map((k) => tone.reduce((s, t, i) => s + t[k] * mixes[i], 0) / mixes.reduce((a, b) => a + b, 0))
+    const g = pen.createLinearGradient(0, y, 0, y + h)
+    g.addColorStop(0, rgb(tint(c, WHITE, 0.72)))
+    g.addColorStop(1, rgb(tint(c, WHITE, 0.12)))
+    pen.fillStyle = g
+    pen.fillRect(x, y, w, h)
+    pen.fillStyle = rgb(tint(c, NAVY2, 0.05), 0.75)
+    pen.beginPath()
+    const f = y + h * (P.n ? 0.9 : 0.84)
+    pen.moveTo(x, f)
+    pen.bezierCurveTo(x + w * 0.3, f - 24, x + w * 0.62, f + 20, x + w, f - 10)
+    pen.lineTo(x + w, y + h)
+    pen.lineTo(x, y + h)
     pen.fill()
-    pen.strokeStyle = hit > 0 ? rgba(CORAL, 0.75) : rgba(TEAL, 0.32)
-    pen.lineWidth = hit > 0 ? 1.8 : 1.1
-    pen.stroke()
-    pen.restore()
+  }
 
-    text(pen, prepZone.x + 10, prepZone.y + 24, view.L('읽기 전용 구역', 'Read-only zone'), 0.95, { size: 11.5, weight: 600, color: hit > 0 ? CORAL : TEAL })
+  /* ---- 공용 prepare.py 잠금 카드 ---- */
 
-    paper(pen, prepDoc.x, prepDoc.y, prepDoc.w, prepDoc.h, 5)
-    text(pen, prepDoc.x + 8, prepDoc.y + 20, 'prepare.py', 1, { size: 11.5, weight: 600, font: MONO, color: TEAL })
-    drawPadlock(pen, prepDoc.x + prepDoc.w - 16, prepDoc.y + 16, hit > 0 ? CORAL : TEAL, shake)
+  function drawPrepCard(pen, x, y, w, h, { hit = 0, compact = false, time = 0 } = {}) {
+    const shake = hit > 0 ? Math.sin(time * 38) * 2.4 * hit : 0
+    sheet(pen, x + shake, y, w, h, 10, '#fff', 0.9)
+    round(pen, x + shake, y, w, compact ? 40 : 48, [10, 10, 0, 0], rgb(hit > 0.2 ? CORAL : NAVY2))
+    text(pen, x + shake + 12, y + 14, '고정 평가 파일', { size: 11.5, weight: 600, color: WHITE })
+    text(pen, x + shake + 12, y + (compact ? 29 : 33), 'prepare.py', { size: 11.5, weight: 600, font: MONO, color: PALE })
+    padlock(pen, x + shake + w - 20, y + (compact ? 20 : 24), WHITE)
 
-    pen.strokeStyle = rgba(INK, 0.14)
-    pen.beginPath()
-    pen.moveTo(prepDoc.x + 8, prepDoc.y + 29)
-    pen.lineTo(prepDoc.x + prepDoc.w - 8, prepDoc.y + 29)
-    pen.stroke()
+    if (compact) {
+      text(pen, x + shake + 12, y + 58, '원본 데이터와 고정 채점 기준 (val_bpb)', { size: 11.5, color: INK })
+      pill(pen, x + shake + w - 12, y + 84, '수정 잠금 유지', hit > 0.2 ? CORAL : TEAL, { align: 'right', size: 11, h: 20, pad: 10 })
+      text(pen, x + shake + 12, y + 84, '읽기 전용 구역', { size: 11, weight: 600, color: hit > 0.2 ? CORAL : NAVY2 })
+      return
+    }
 
     // 원본 데이터 미니 표
-    const dy = prepDoc.y + 44
-    text(pen, prepDoc.x + 8, dy, view.L('원본 데이터', 'Raw data'), 0.9, { size: 11, weight: 600 })
-    const rows = narrow ? 3 : 5
-    const colGap = narrow ? 34 : 50
-    const colW = narrow ? 28 : 42
+    const shortCard = h < 260
+    const dy = y + (shortCard ? 60 : 66)
+    text(pen, x + 12, dy, '원본 데이터', { size: 11.5, weight: 600, color: INK })
+    const cols = 3
+    const cw = (w - 32) / cols
+    const rows = shortCard ? 3 : 4
     for (let r = 0; r < rows; r++) {
-      const ry = dy + 8 + r * 11
-      for (let c = 0; c < 3; c++) {
-        pen.fillStyle = rgba(r === 0 ? TEAL : INK, r === 0 ? 0.38 : 0.2)
-        pen.fillRect(prepDoc.x + 8 + c * colGap, ry, colW, 5)
+      for (let c = 0; c < cols; c++) {
+        round(pen, x + 12 + c * (cw + 4), dy + 12 + r * 11, cw, 5.5, 2.8, rgb(r === 0 ? NAVY2 : PALE, r === 0 ? 0.48 : 0.9))
       }
     }
 
     // 채점 기준 블록
-    const ey = narrow ? dy + 50 : dy + 78
-    text(pen, prepDoc.x + 8, ey, view.L('채점 기준', 'Eval metric'), 0.9, { size: 11, weight: 600 })
-    const bars = narrow ? [0.85, 0.65] : [0.92, 0.72, 0.84, 0.6]
-    bars.forEach((v, i) => {
-      pen.fillStyle = rgba(BLUE, 0.26)
-      pen.fillRect(prepDoc.x + 8, ey + 8 + i * 11, (prepDoc.w - 16) * v, 5.5)
+    const ey = dy + (shortCard ? 54 : 76)
+    text(pen, x + 12, ey, '고정 채점 기준', { size: 11.5, weight: 600, color: INK })
+    text(pen, x + 12, ey + 16, 'val_bpb (예측 오차)', { size: 11, font: MONO, color: SOFT })
+    ;(shortCard ? [0.86, 0.68] : [0.88, 0.7, 0.82]).forEach((v, i) => {
+      round(pen, x + 12, ey + 28 + i * 11, (w - 24) * v, 5.5, 2.8, rgb(SKY, 0.55))
     })
 
-    if (!narrow) {
-      pen.fillStyle = rgba(TEAL, 0.14)
-      pen.beginPath()
-      pen.roundRect(prepDoc.x + 10, prepDoc.y + prepDoc.h - 32, prepDoc.w - 20, 22, 11)
-      pen.fill()
-      text(pen, prepDoc.x + prepDoc.w / 2, prepDoc.y + prepDoc.h - 17, view.L('수정 잠금 유지', 'Edit locked'), 1, { size: 11, weight: 600, align: 'center', color: TEAL })
+    pill(pen, x + w / 2, y + h - 20, '수정 잠금', hit > 0.2 ? CORAL : TEAL, { size: 11.5, h: 22, pad: 14 })
+  }
 
-      // 경계 보호 기록 카드
-      const logY = prepDoc.y + prepDoc.h + 16
-      const logH = prepZone.y + prepZone.h - logY - 12
-      paper(pen, prepDoc.x, logY, prepDoc.w, logH, 5, 6)
-      text(pen, prepDoc.x + 10, logY + 20, view.L('경계 보호 기록', 'Guardrail log'), 0.92, { size: 11.5, weight: 600, color: INK })
-      text(pen, prepDoc.x + 10, logY + 42, view.L('원본 폴더: 읽기 전용', 'Raw: read-only'), 0.84, { size: 11 })
-      if (blockedEver > 0) {
-        pen.fillStyle = rgba(CORAL, 0.16 * blockedEver)
-        pen.beginPath()
-        pen.roundRect(prepDoc.x + 8, logY + 54, prepDoc.w - 16, 44, 5)
-        pen.fill()
-        text(pen, prepDoc.x + 12, logY + 72, view.L('prepare.py 차단', 'prepare.py blocked'), blockedEver, { size: 11, weight: 600, color: CORAL })
-        text(pen, prepDoc.x + 12, logY + 90, view.L('채점 기준 원본 보호', 'Rubric kept intact'), blockedEver, { size: 11, color: INK })
-      } else {
-        text(pen, prepDoc.x + 10, logY + 64, view.L('경계 감시 중', 'Guardrail active'), 0.65, { size: 11 })
-      }
+  /* ---- 1단계: 세 역할 분리와 잠금 ---- */
+
+  function act1(pen, time) {
+    const { n } = P
+    const p1 = phase(time, 0.4, 1.3)
+    const p2 = phase(time, 2.8, 3.8)
+    const p3 = phase(time, 5.4, 6.4)
+    const lockPulse = lit(time, 1.5, 3.2)
+
+    if (!n) {
+      // 왼쪽: prepare.py
+      halo(pen, 114, 248, 120, NAVY2, 0.25 * lockPulse)
+      drawPrepCard(pen, 30, 94, 168, 308, { time })
+
+      // 경계 점선
+      pen.save()
+      pen.setLineDash([6, 4])
+      pen.strokeStyle = rgb(NAVY2, 0.65 * p1)
+      pen.lineWidth = 2
+      pen.beginPath()
+      pen.moveTo(212, 90)
+      pen.lineTo(212, 412)
+      pen.stroke()
+      pen.restore()
+      pill(pen, 212, 422, '읽기 전용 경계', NAVY2, { size: 11, h: 20, pad: 8, alpha: p1 })
+
+      // 가운데: 연구 지침서 program.md + clipboard
+      pen.save()
+      pen.globalAlpha *= p2
+      sheet(pen, 228, 94, 162, 134, 10)
+      round(pen, 228, 94, 162, 42, [10, 10, 0, 0], rgb(AMBER_DARK))
+      text(pen, 240, 108, '연구 지침서', { size: 11.5, weight: 600, color: WHITE })
+      text(pen, 240, 124, 'program.md', { size: 11.5, weight: 600, font: MONO, color: CREAM })
+      text(pen, 240, 156, '규칙: train.py만 수정', { size: 11.5, weight: 600, color: INK })
+      text(pen, 240, 178, '목표: val_bpb 낮추기', { size: 11.5, color: SOFT })
+      text(pen, 240, 200, '훈련 1회: 5분 제한', { size: 11.5, color: SOFT })
+      shade(pen, 308, 392, 34, 6)
+      art(pen, 'clipboard', 308, 326, 86)
+      pen.restore()
+
+      // 오른쪽: robot-coding (좌측 배치, 우향 시선) -> train.py (우측 배치)
+      pen.save()
+      pen.globalAlpha *= p3
+      shade(pen, 438, 384, 44, 7)
+      art(pen, 'robot-coding', 438, 322, 104)
+      text(pen, 438, 404, 'AI 에이전트', { size: 12, weight: 600, align: 'center', color: INK })
+
+      sheet(pen, 512, 94, 178, 228, 10, rgb(NAVY))
+      round(pen, 512, 94, 178, 44, [10, 10, 0, 0], rgb(tint(NAVY, WHITE, 0.1)))
+      text(pen, 524, 109, '실험 대상 코드', { size: 11.5, weight: 600, color: WHITE })
+      text(pen, 524, 126, 'train.py', { size: 11.5, weight: 600, font: MONO, color: SKY })
+      pill(pen, 680, 116, '수정 가능', TEAL, { align: 'right', size: 11, h: 19, pad: 7 })
+      const code = [
+        'lr = 0.03',
+        'depth = 8',
+        'model = fit(lr)',
+        'err = eval_ref()',
+        '# val_bpb 기록',
+      ]
+      code.forEach((ln, i) => {
+        text(pen, 524, 162 + i * 28, ln, { size: 11.5, font: MONO, color: i === 4 ? SKY : WHITE })
+      })
+      pen.restore()
+
+      // 지침서 -> 에이전트 -> train.py 연결 빛
+      thread(pen, [390, 166], [444, 246], -18, AMBER, 0.6 * p3, 2)
+      comet(pen, [390, 166], [444, 246], -18, clamp((time - 6.6) / 1.1), AMBER)
+      thread(pen, [494, 272], [512, 226], -8, TEAL, 0.7 * p3, 2)
+      comet(pen, [494, 272], [512, 226], -8, clamp((time - 7.8) / 1.0), TEAL)
+      return
     }
 
-    // 경계 장벽 선 (양옆 카드와 분리된 통로 중앙)
+    // 좁은 화면 (350 x 604)
+    drawPrepCard(pen, 18, 66, 152, 226, { time })
     pen.save()
-    pen.setLineDash([6, 4])
-    pen.strokeStyle = hit > 0 ? rgba(CORAL, 0.95) : rgba(TEAL, 0.55)
-    pen.lineWidth = hit > 0 ? 3 : 1.8
+    pen.setLineDash([5, 4])
+    pen.strokeStyle = rgb(NAVY2, 0.65 * p1)
+    pen.lineWidth = 1.8
     pen.beginPath()
-    pen.moveTo(barrierX, prepZone.y + 4)
-    pen.lineTo(barrierX, prepZone.y + prepZone.h - 4)
+    pen.moveTo(177, 66)
+    pen.lineTo(177, 294)
     pen.stroke()
     pen.restore()
 
-    // 차단 표시 배지 (전용 통로 안에 딱 맞게 배치)
-    if (blockedEver > 0) {
-      const by = narrow ? prepZone.y + 100 : 178
-      const bw = narrow ? 38 : 44
-      pen.save()
-      pen.globalAlpha = 0.88 * blockedEver + 0.12 * hit
-      pen.fillStyle = rgba(CORAL, 0.96)
+    pen.save()
+    pen.globalAlpha *= p2
+    sheet(pen, 184, 66, 148, 134, 9)
+    round(pen, 184, 66, 148, 40, [9, 9, 0, 0], rgb(AMBER_DARK))
+    text(pen, 194, 80, '연구 지침서', { size: 11, weight: 600, color: WHITE })
+    text(pen, 194, 95, 'program.md', { size: 11, weight: 600, font: MONO, color: CREAM })
+    text(pen, 194, 122, 'train.py만 수정', { size: 11, weight: 600, color: INK })
+    text(pen, 194, 143, 'val_bpb 낮추기', { size: 11, color: SOFT })
+    text(pen, 194, 164, '훈련 1회 5분 제한', { size: 11, color: SOFT })
+    art(pen, 'clipboard', 258, 250, 56)
+    pen.restore()
+
+    pen.save()
+    pen.globalAlpha *= p3
+    shade(pen, 72, 520, 40, 6)
+    art(pen, 'robot-coding', 72, 464, 96)
+    text(pen, 72, 538, 'AI 에이전트', { size: 11.5, weight: 600, align: 'center' })
+
+    sheet(pen, 132, 318, 200, 212, 10, rgb(NAVY))
+    round(pen, 132, 318, 200, 42, [10, 10, 0, 0], rgb(tint(NAVY, WHITE, 0.1)))
+    text(pen, 144, 332, '실험 대상 코드', { size: 11.5, weight: 600, color: WHITE })
+    text(pen, 144, 348, 'train.py', { size: 11.5, weight: 600, font: MONO, color: SKY })
+    pill(pen, 322, 339, '수정 가능', TEAL, { align: 'right', size: 11, h: 19, pad: 7 })
+    ;['lr = 0.03', 'depth = 8', 'model = fit(lr)', 'err = eval_ref()', '# val_bpb 기록'].forEach((ln, i) => {
+      text(pen, 144, 382 + i * 26, ln, { size: 11.5, font: MONO, color: i === 4 ? SKY : WHITE })
+    })
+    pen.restore()
+  }
+
+  /* ---- 2단계: 수정과 훈련, 되돌림 반복 ---- */
+
+  function drawChart(pen, x, y, w, h, time) {
+    sheet(pen, x, y, w, h, 10)
+    text(pen, x + 14, y + 19, '예측 오차 val_bpb (모의, 낮을수록 좋음)', { size: 12, weight: 600, color: INK })
+
+    const px = x + 40
+    const pw = w - 58
+    const py = y + 48
+    const ph = h - 80
+    const baseY = py + ph
+    const ymax = 1.5
+    const yOf = (v) => baseY - (v / ymax) * ph
+
+    // 0 원점 눈금과 기준선(1.12)은 막대 뒤층에 먼저 그림
+    for (const v of [0.0, 0.5, 1.0, 1.5]) {
+      const ty = yOf(v)
+      pen.strokeStyle = rgb(PALE, v === 0 ? 0.95 : 0.45)
+      pen.lineWidth = v === 0 ? 1.4 : 0.8
       pen.beginPath()
-      pen.roundRect(barrierX - bw / 2, by - 12, bw, 24, 12)
-      pen.fill()
-      text(pen, barrierX, by + 4, view.L('차단', 'Stop'), 1, { size: 11, weight: 600, align: 'center', color: [255, 255, 255] })
+      pen.moveTo(px, ty)
+      pen.lineTo(px + pw, ty)
+      pen.stroke()
+      text(pen, px - 6, ty, v.toFixed(1), { size: 11, font: MONO, align: 'right', color: SOFT })
+    }
+    // 기준선 1.12 점선
+    const refY = yOf(1.12)
+    pen.save()
+    pen.setLineDash([5, 4])
+    pen.strokeStyle = rgb(NAVY2, 0.5)
+    pen.lineWidth = 1.2
+    pen.beginPath()
+    pen.moveTo(px, refY)
+    pen.lineTo(px + pw, refY)
+    pen.stroke()
+    pen.restore()
+
+    const slot = pw / RUNS.length
+    const bw = P.n ? 40 : 50
+    RUNS.forEach((r, i) => {
+      const cx = px + slot * (i + 0.5)
+      text(pen, cx, baseY + 15, r.id, { size: 11.5, weight: 600, align: 'center', color: INK })
+      const g = phase(time, r.at, r.at + 0.75)
+      if (g <= 0.01) return
+      const bh = (r.val / ymax) * ph * g
+      const top = baseY - bh
+      const glow = lit(time, r.at, r.at + 1.4)
+      if (glow > 0) round(pen, cx - bw / 2 - 4, top - 4, bw + 8, bh + 4, 8, rgb(r.status === 'revert' ? CORAL : AMBER, 0.25 * glow))
+      const grad = pen.createLinearGradient(0, top, 0, baseY)
+      grad.addColorStop(0, rgb(r.col, r.status === 'revert' ? 0.92 : 0.96))
+      grad.addColorStop(1, rgb(tint(r.col, WHITE, 0.32), 0.92))
+      round(pen, cx - bw / 2, top, bw, bh, [6, 6, 2, 2], grad)
+      if (bh > 24) {
+        text(pen, cx, top + 14, r.val.toFixed(2), { size: 11.5, weight: 600, font: MONO, align: 'center', color: WHITE, alpha: g })
+      }
+      if (r.badge && g > 0.7) {
+        pill(pen, cx, top - 16, r.badge, r.col, { size: 11, h: 19, pad: 7, alpha: phase(time, r.at + 0.55, r.at + 1.0) })
+      }
+    })
+  }
+
+  function act2(pen, time) {
+    const { n } = P
+    const stage1 = time >= 11.5 && time < 14.5
+    const stage2 = time >= 14.5 && time < 17.5
+    const stage3 = time >= 17.5
+    const codeLines = stage3
+      ? ['1  lr = 0.02    # 3차 수정', '2  depth = 8    # 2차 되돌림 유지', '3  model = fit(lr, depth)', '4  val_bpb = 0.99  # 개선 저장']
+      : stage2
+        ? ['1  lr = 0.03', '2  depth = 12   # 2차 수정', '3  model = fit(lr, depth)', '4  val_bpb = 1.18  # 악화 되돌림']
+        : stage1
+          ? ['1  lr = 0.03    # 1차 수정', '2  depth = 8', '3  model = fit(lr, depth)', '4  val_bpb = 1.04  # 개선 저장']
+          : ['1  lr = 0.05    # 초기 설정', '2  depth = 8', '3  model = fit(lr, depth)', '4  val_bpb = 1.12  # 기준 측정']
+
+    const hiRow = stage2 ? 1 : stage1 || stage3 ? 0 : -1
+    const resCol = stage2 ? [255, 168, 148] : stage1 || stage3 ? [130, 224, 198] : SKY
+
+    if (!n) {
+      // 왼쪽 위 train.py
+      sheet(pen, 28, 86, 260, 162, 10, rgb(NAVY))
+      round(pen, 28, 86, 260, 28, [10, 10, 0, 0], rgb(tint(NAVY, WHITE, 0.1)))
+      text(pen, 40, 100, 'train.py (5분 훈련 1회 반복)', { size: 11.5, weight: 600, font: MONO, color: PALE })
+      codeLines.forEach((ln, i) => {
+        const y = 132 + i * 28
+        if (i === hiRow) round(pen, 36, y - 11, 244, 22, 5, rgb(stage2 ? CORAL : AMBER, 0.28))
+        text(pen, 42, y, ln, { size: 11.5, font: MONO, color: i === 3 ? resCol : WHITE })
+      })
+
+      // 왼쪽 아래 robot-coding
+      shade(pen, 152, 419, 50, 7)
+      art(pen, 'robot-coding', 152, 351, 120)
+      if (stage2) pill(pen, 152, 264, '2차 악화 -> 이전 코드 복구', CORAL, { size: 11, h: 21, pad: 10 })
+      else if (stage3) pill(pen, 152, 264, '3차 최저 오차 0.99 저장', TEAL, { size: 11, h: 21, pad: 10 })
+      else if (stage1) pill(pen, 152, 264, '1차 오차 감소 -> 변경 저장', TEAL, { size: 11, h: 21, pad: 10 })
+
+      // 오른쪽 위 그래프
+      drawChart(pen, 304, 86, 388, 246, time)
+
+      // 오른쪽 아래 이력 기록 카드
+      sheet(pen, 304, 344, 388, 86, 10)
+      text(pen, 318, 364, '실행 이력 (악화 시도는 되돌리고 기록 보존)', { size: 11.5, weight: 600, color: INK })
+      RUNS.slice(1).forEach((r, i) => {
+        const show = phase(time, r.at + 0.6, r.at + 1.1)
+        const bx = 318 + i * 124
+        const by = 384
+        round(pen, bx, by, 116, 32, 8, rgb(r.col, 0.14 * show + 0.04))
+        text(pen, bx + 58, by + 16, r.log, { size: 11, weight: 600, align: 'center', color: r.col, alpha: 0.25 + 0.75 * show })
+      })
+
+      // 코드 -> 그래프 흐름
+      comet(pen, [288, 172], [304, 172], 0, clamp((time - 11.7) / 0.5), TEAL)
+      comet(pen, [288, 172], [304, 172], 0, clamp((time - 14.7) / 0.5), CORAL)
+      comet(pen, [288, 172], [304, 172], 0, clamp((time - 17.7) / 0.5), TEAL)
+      return
+    }
+
+    // 좁은 화면 (350 x 604)
+    sheet(pen, 18, 64, 314, 134, 10, rgb(NAVY))
+    round(pen, 18, 64, 314, 26, [10, 10, 0, 0], rgb(tint(NAVY, WHITE, 0.1)))
+    text(pen, 28, 77, 'train.py (5분 훈련 1회 반복)', { size: 11, weight: 600, font: MONO, color: PALE })
+    codeLines.forEach((ln, i) => {
+      const y = 106 + i * 23
+      if (i === hiRow) round(pen, 24, y - 9, 302, 19, 4, rgb(stage2 ? CORAL : AMBER, 0.28))
+      text(pen, 28, y, ln, { size: 11, font: MONO, color: i === 3 ? resCol : WHITE })
+    })
+
+    drawChart(pen, 18, 210, 314, 224, time)
+
+    sheet(pen, 18, 446, 314, 136, 10)
+    text(pen, 30, 466, '실행 이력 (실패 시도도 기록 보존)', { size: 11.5, weight: 600, color: INK })
+    RUNS.slice(1).forEach((r, i) => {
+      const show = phase(time, r.at + 0.6, r.at + 1.1)
+      const ry = 484 + i * 31
+      round(pen, 30, ry, 290, 25, 7, rgb(r.col, 0.14 * show + 0.04))
+      text(pen, 42, ry + 12.5, r.log, { size: 11.5, weight: 600, color: r.col, alpha: 0.25 + 0.75 * show })
+    })
+  }
+
+  /* ---- 3단계: 경계 차단과 아침 검토 ---- */
+
+  function act3(pen, time) {
+    const { n } = P
+    const tryHit = lit(time, 22.4, 25.0)
+    const blocked = phase(time, 22.5, 23.1)
+    const agentAlpha = 1 - phase(time, 25.1, 25.8)
+    const rev = phase(time, 25.5, 26.3)
+    const handoff = phase(time, 28.8, 30.6)
+    const checks = ['원본 잠금 유지', '실패와 개선 이력', '점수 재현 확인']
+
+    if (!n) {
+      // 왼쪽: 잠긴 prepare.py와 경계 장벽
+      drawPrepCard(pen, 24, 92, 148, 312, { hit: tryHit, time })
+      pen.save()
+      pen.setLineDash([6, 4])
+      pen.strokeStyle = rgb(tryHit > 0.2 || blocked > 0.5 ? CORAL : NAVY2, 0.85)
+      pen.lineWidth = tryHit > 0.2 ? 3 : 2
+      pen.beginPath()
+      pen.moveTo(200, 90)
+      pen.lineTo(200, 408)
+      pen.stroke()
+      pen.restore()
+      if (blocked > 0.02) {
+        pill(pen, 200, 232, '차단', CORAL, { size: 11.5, h: 24, pad: 8, alpha: blocked })
+        text(pen, 98, 422, '채점 기준 원본 보호', { size: 11.5, weight: 600, align: 'center', color: CORAL, alpha: blocked })
+      }
+
+      // 전반(21~25.5초): AI 에이전트 접근 시도 -> 경계 차단 후 페이드아웃
+      if (agentAlpha > 0.01) {
+        pen.save()
+        pen.globalAlpha *= agentAlpha
+        const bob = 1.6 * Math.sin(2.0 * time)
+        shade(pen, 390, 326, 40, 6, 0.16)
+        art(pen, 'agent', 390, 244 + bob, 148)
+        text(pen, 390, 344, 'AI 에이전트', { size: 12.5, weight: 600, align: 'center', color: INK })
+        pill(pen, 390, 146, 'prepare.py 수정 시도', CORAL, { size: 11.5, h: 24, pad: 12, alpha: phase(time, 21.4, 22.0) })
+        comet(pen, [324, 232], [206, 232], 0, clamp((time - 21.6) / 0.9), CORAL)
+        comet(pen, [206, 232], [312, 266], 18, clamp((time - 22.6) / 0.9), CORAL)
+        pen.restore()
+      }
+
+      // 후반(25.5~32초): 아침 사람 검토 + 소수 후보 wet lab 투입
+      if (rev > 0.01) {
+        pen.save()
+        pen.globalAlpha *= rev
+
+        // 돋보기 든 연구자 (오른쪽 검토 카드를 바라봄)
+        shade(pen, 268, 376, 36, 6, 0.15)
+        art(pen, 'inspector', 268, 286, 108)
+        text(pen, 268, 398, '아침 검토', { size: 12, weight: 600, align: 'center', color: AMBER_DARK })
+
+        // 검토 체크 카드
+        sheet(pen, 330, 96, 200, 248, 10)
+        round(pen, 330, 96, 200, 42, [10, 10, 0, 0], rgb(AMBER_DARK))
+        text(pen, 344, 117, '사람의 아침 검토', { size: 12.5, weight: 600, color: WHITE })
+        checks.forEach((lbl, i) => {
+          const c = phase(time, 26.2 + i * 0.75, 26.75 + i * 0.75)
+          const ry = 158 + i * 54
+          round(pen, 342, ry, 176, 38, 8, rgb(c > 0.5 ? TEAL : NAVY2, c > 0.5 ? 0.13 : 0.05))
+          if (c > 0.5) check(pen, 362, ry + 19, 9.5)
+          else disc(pen, 362, ry + 19, 8.5, rgb(PALE, 0.75))
+          text(pen, 382, ry + 19, lbl, { size: 12, weight: c > 0.5 ? 600 : 400, color: INK })
+        })
+
+        // 오른쪽: 소수 후보만 wet lab 배양 접시 투입
+        const dishX = 626
+        const dishY = 286
+        halo(pen, dishX, dishY, 64, TEAL, 0.45 * handoff)
+        shade(pen, dishX, dishY + 38, 46, 7, 0.15)
+        art(pen, 'dish', dishX, dishY, 108)
+        if (handoff > 0.65) {
+          const da = phase(handoff, 0.65, 1.0)
+          disc(pen, dishX - 14, dishY - 6, 4.5, rgb(TEAL, da))
+          disc(pen, dishX + 12, dishY - 3, 4.5, rgb(AMBER_DARK, da))
+        }
+        text(pen, dishX, dishY + 60, '소수 후보만', { size: 12, weight: 600, align: 'center', color: TEAL })
+        text(pen, dishX, dishY + 77, 'wet lab 투입', { size: 12, weight: 600, align: 'center', color: INK })
+
+        thread(pen, [532, 222], [614, 248], -34, TEAL, 0.9 * handoff, 2.4, true)
+        if (handoff > 0.05 && handoff < 0.99) {
+          comet(pen, [532, 222], [614, 248], -34, handoff, TEAL)
+        }
+        if (handoff > 0.4) {
+          const pa = phase(handoff, 0.4, 0.9)
+          pill(pen, 608, 178, '선별 후보 2건', TEAL, { size: 11.5, h: 24, pad: 11, alpha: pa })
+        }
+        pen.restore()
+      }
+      return
+    }
+
+    // 좁은 화면 (350 x 604)
+    drawPrepCard(pen, 18, 64, 314, 104, { hit: tryHit, compact: true, time })
+    pen.save()
+    pen.setLineDash([6, 4])
+    pen.strokeStyle = rgb(tryHit > 0.2 || blocked > 0.5 ? CORAL : NAVY2, 0.85)
+    pen.lineWidth = tryHit > 0.2 ? 2.8 : 1.8
+    pen.beginPath()
+    pen.moveTo(20, 184)
+    pen.lineTo(330, 184)
+    pen.stroke()
+    pen.restore()
+    if (blocked > 0.02) {
+      pill(pen, 175, 184, 'prepare.py 접근 차단', CORAL, { size: 11, h: 22, pad: 10, alpha: blocked })
+    }
+
+    if (agentAlpha > 0.01) {
+      pen.save()
+      pen.globalAlpha *= agentAlpha
+      shade(pen, 175, 434, 42, 6, 0.15)
+      art(pen, 'agent', 175, 356, 140)
+      text(pen, 175, 452, 'AI 에이전트', { size: 12, weight: 600, align: 'center' })
+      comet(pen, [175, 290], [175, 190], 0, clamp((time - 21.6) / 0.9), CORAL)
+      comet(pen, [175, 190], [218, 286], 18, clamp((time - 22.6) / 0.9), CORAL)
+      pen.restore()
+    }
+
+    if (rev > 0.01) {
+      pen.save()
+      pen.globalAlpha *= rev
+      shade(pen, 68, 392, 28, 5, 0.14)
+      art(pen, 'inspector', 68, 324, 82)
+      text(pen, 68, 410, '아침 검토', { size: 11.5, weight: 600, align: 'center', color: AMBER_DARK })
+
+      sheet(pen, 120, 210, 212, 206, 10)
+      round(pen, 120, 210, 212, 36, [10, 10, 0, 0], rgb(AMBER_DARK))
+      text(pen, 134, 228, '사람의 아침 검토', { size: 12, weight: 600, color: WHITE })
+      checks.forEach((lbl, i) => {
+        const c = phase(time, 26.2 + i * 0.75, 26.75 + i * 0.75)
+        const ry = 260 + i * 48
+        round(pen, 132, ry, 188, 36, 7, rgb(c > 0.5 ? TEAL : NAVY2, c > 0.5 ? 0.13 : 0.05))
+        if (c > 0.5) check(pen, 150, ry + 18, 8.5)
+        else disc(pen, 150, ry + 18, 7.5, rgb(PALE, 0.75))
+        text(pen, 168, ry + 18, lbl, { size: 11.5, weight: c > 0.5 ? 600 : 400, color: INK })
+      })
+
+      thread(pen, [212, 418], [134, 476], 18, TEAL, 0.9 * handoff, 2.2, true)
+      if (handoff > 0.05 && handoff < 0.99) comet(pen, [212, 418], [134, 476], 18, handoff, TEAL)
+      shade(pen, 114, 540, 42, 6, 0.14)
+      art(pen, 'dish', 114, 504, 96)
+      if (handoff > 0.65) {
+        const da = phase(handoff, 0.65, 1.0)
+        disc(pen, 102, 498, 4, rgb(TEAL, da))
+        disc(pen, 124, 501, 4, rgb(AMBER_DARK, da))
+      }
+      pill(pen, 246, 488, '선별 후보 2건', TEAL, { size: 11, h: 22, pad: 10, alpha: phase(handoff, 0.3, 0.85) })
+      text(pen, 246, 522, '소수 후보만', { size: 12, weight: 600, align: 'center', color: TEAL })
+      text(pen, 246, 540, 'wet lab 투입', { size: 12, weight: 600, align: 'center', color: INK })
       pen.restore()
     }
   }
 
-  /* ---- 가운데: program.md + AI 에이전트 + 사람 검토 ---- */
-
-  function drawCenter(pen, time, view) {
-    const { progDoc, agent, human, narrow } = P
-
-    paper(pen, progDoc.x, progDoc.y, progDoc.w, progDoc.h, 5, 6)
-    text(pen, progDoc.x + 10, progDoc.y + 17, 'program.md', 0.95, { size: 11.5, weight: 600, font: MONO, color: TEAL })
-    text(pen, progDoc.x + 10, progDoc.y + 35, view.L('규칙: train.py만 수정', 'Rule: edit train.py'), 0.86, { size: 11 })
-    if (!narrow) {
-      text(pen, progDoc.x + 10, progDoc.y + 54, view.L('목표: 검증 점수 개선', 'Goal: raise score'), 0.86, { size: 11 })
-    }
-
-    // 30~60분 단위 사람 검토 카드
-    const revGlow = lit(time, 27.4, 30.2)
-    if (revGlow > 0) {
-      pen.fillStyle = rgba(MARK, 0.48 * revGlow)
-      pen.beginPath()
-      pen.roundRect(human.x - 3, human.y - 3, human.w + 6, human.h + 6, 8)
-      pen.fill()
-    }
-    paper(pen, human.x, human.y, human.w, human.h, 6, 8)
-
-    // 시계 아이콘
-    const ckX = human.x + 22
-    const ckY = human.y + 22
-    pen.strokeStyle = rgba(TEAL, 0.92)
-    pen.lineWidth = 1.6
-    pen.beginPath()
-    pen.arc(ckX, ckY, 9, 0, Math.PI * 2)
-    pen.stroke()
-    const handAng = -Math.PI / 2 + clamp(time / END) * Math.PI * 1.5
-    pen.beginPath()
-    pen.moveTo(ckX, ckY)
-    pen.lineTo(ckX + Math.cos(handAng) * 6, ckY + Math.sin(handAng) * 6)
-    pen.moveTo(ckX, ckY)
-    pen.lineTo(ckX, ckY - 5)
-    pen.stroke()
-
-    text(pen, human.x + 38, human.y + 19, view.L('사람 검토 지점', 'Human check'), 1, { size: 12, weight: 600, color: TEAL })
-    text(pen, human.x + 38, human.y + 35, view.L('30~60분 단위 점검', 'Every 30-60 min'), 0.82, { size: 11 })
-
-    const checksWide = [
-      view.L('원본 보호 확인', 'Raw data intact'),
-      view.L('오류 수정 확인', 'Code fix checked'),
-      view.L('점수 재현 확인', 'Score verified'),
+  function paint(pen, time) {
+    pen.globalAlpha = 1
+    pen.fillStyle = '#e9eeee'
+    pen.fillRect(0, 0, P.W, P.H)
+    tabs(pen, time)
+    const a = [
+      1 - phase(time, CUT1 - 0.35, CUT1),
+      phase(time, CUT1, CUT1 + 0.4) * (1 - phase(time, CUT2 - 0.35, CUT2)),
+      phase(time, CUT2, CUT2 + 0.4),
     ]
-    const checksNarrow = [
-      view.L('원본 보호', 'Raw intact'),
-      view.L('코드 수정', 'Code fixed'),
-      view.L('점수 재현', 'Score OK'),
-    ]
-
-    if (narrow) {
-      checksNarrow.forEach((label, i) => {
-        const c = phase(time, 27.8 + i * 0.65, 28.4 + i * 0.65)
-        const bx = human.x + 10 + i * 106
-        const by = human.y + 52
-        pen.fillStyle = c > 0.5 ? rgba(SAGE, 0.16) : rgba(INK, 0.06)
-        pen.beginPath()
-        pen.roundRect(bx, by, 100, 28, 6)
-        pen.fill()
-        text(pen, bx + 50, by + 18, (c > 0.5 ? '✓ ' : '') + label, 0.4 + 0.6 * c, {
-          size: 11,
-          weight: c > 0.5 ? 600 : 400,
-          align: 'center',
-          color: c > 0.5 ? SAGE : INK,
-        })
-      })
-    } else {
-      checksWide.forEach((label, i) => {
-        const c = phase(time, 27.8 + i * 0.65, 28.4 + i * 0.65)
-        const ry = human.y + 62 + i * 38
-        pen.fillStyle = c > 0.5 ? rgba(SAGE, 0.15) : rgba(INK, 0.05)
-        pen.beginPath()
-        pen.roundRect(human.x + 10, ry, human.w - 20, 28, 6)
-        pen.fill()
-        dotAt(pen, human.x + 24, ry + 14, 7.5, c > 0.5 ? SAGE : INK, c > 0.5 ? 0.95 : 0.22)
-        if (c > 0.5) {
-          pen.strokeStyle = '#fff'
-          pen.lineWidth = 1.8
-          pen.beginPath()
-          pen.moveTo(human.x + 20.5, ry + 14)
-          pen.lineTo(human.x + 23.2, ry + 16.8)
-          pen.lineTo(human.x + 28, ry + 11.2)
-          pen.stroke()
-        }
-        text(pen, human.x + 38, ry + 18, label, 0.45 + 0.55 * c, { size: 11.5, weight: c > 0.5 ? 600 : 400, color: INK })
-      })
-    }
-
-    const busy = Math.max(
-      lit(time, 3.0, 7.2),
-      lit(time, 12.0, 17.5),
-      lit(time, 19.6, 21.8),
-      lit(time, 23.0, 24.4)
-    )
-    robot(pen, agent[0], agent[1], narrow ? 0.7 : 0.86, time, busy, view)
-  }
-
-  /* ---- 오른쪽 위: train.py 코드 문서 ---- */
-
-  function drawTrain(pen, time, view) {
-    const { trainDoc, narrow } = P
-    const edit1 = lit(time, 3.5, 6.8)
-    const errFlash = lit(time, 9.2, 12.2)
-    const fixLine = lit(time, 12.8, 16.6)
-    const edit2 = lit(time, 19.8, 21.4)
-
-    paper(pen, trainDoc.x, trainDoc.y, trainDoc.w, trainDoc.h, 5)
-    text(pen, trainDoc.x + 12, trainDoc.y + 21, 'train.py', 1, { size: 12.5, weight: 600, font: MONO, color: TEAL })
-
-    const bw = view.L(66, 62)
-    pen.fillStyle = rgba(SAGE, 0.16)
-    pen.beginPath()
-    pen.roundRect(trainDoc.x + trainDoc.w - bw - 10, trainDoc.y + 8, bw, 20, 10)
-    pen.fill()
-    text(pen, trainDoc.x + trainDoc.w - bw / 2 - 10, trainDoc.y + 22, view.L('수정 가능', 'Editable'), 1, { size: 11, weight: 600, align: 'center', color: SAGE })
-
-    pen.strokeStyle = rgba(INK, 0.14)
-    pen.beginPath()
-    pen.moveTo(trainDoc.x + 10, trainDoc.y + 32)
-    pen.lineTo(trainDoc.x + trainDoc.w - 10, trainDoc.y + 32)
-    pen.stroke()
-
-    const lrVal = time < 4.5 ? '0.01' : time < 20.5 ? '0.04' : '0.03'
-    const fixed = time >= 15.0
-    const colLine = fixed ? "col = df['group']" : "col = df['Group']"
-    const lines = [
-      '1  df = load_raw()',
-      `2  lr = ${lrVal}`,
-      `3  ${colLine}`,
-      '4  model = fit(col, lr)',
-      '5  score = eval_ref(model)',
-    ]
-
-    const y0 = trainDoc.y + (narrow ? 52 : 58)
-    const step = narrow ? 22 : 28
-
-    lines.forEach((ln, i) => {
-      const ly = y0 + i * step
-      let hi = 0
-      if (i === 1) hi = Math.max(edit1, edit2)
-      if (i === 2) hi = fixLine
-      if (hi > 0) {
-        pen.fillStyle = rgba(MARK, 0.82 * hi)
-        pen.beginPath()
-        pen.roundRect(trainDoc.x + 8, ly - 13, trainDoc.w - 16, 19, 3)
-        pen.fill()
-      }
-      if (i === 2 && errFlash > 0) {
-        pen.fillStyle = rgba(CORAL, 0.25 * errFlash)
-        pen.beginPath()
-        pen.roundRect(trainDoc.x + 8, ly - 13, trainDoc.w - 16, 19, 3)
-        pen.fill()
-      }
-      const col = i === 2 && errFlash > 0.2 ? CORAL : i === 2 && fixed && time < 19 ? SAGE : INK
-      text(pen, trainDoc.x + 12, ly, ln, 1, { size: 11.5, weight: i === 2 && (errFlash > 0.2 || fixLine > 0.2) ? 600 : 400, font: MONO, color: col })
-
-      if (i === 2 && time >= 9.0 && time < 15.0) {
-        text(pen, trainDoc.x + trainDoc.w - 12, ly, 'Error', phase(time, 9.0, 9.5), { size: 11, weight: 600, font: MONO, align: 'right', color: CORAL })
-      } else if (i === 2 && fixed) {
-        text(pen, trainDoc.x + trainDoc.w - 12, ly, view.L('수정됨', 'Fixed'), phase(time, 15.0, 15.6), { size: 11, weight: 600, align: 'right', color: SAGE })
-      }
+    const b1 = phase(time, CUT1 - 0.3, CUT1 + 0.3)
+    const b2 = phase(time, CUT2 - 0.3, CUT2 + 0.3)
+    pen.save()
+    stage(pen, [1 - b1, b1 * (1 - b2), b2])
+    ;[act1, act2, act3].forEach((draw, i) => {
+      if (a[i] <= 0.004) return
+      pen.save()
+      pen.globalAlpha = a[i]
+      const gone = time > [CUT1, CUT2, 99][i] - 0.4
+      pen.translate((gone ? -16 : 16) * (1 - a[i]) * (i === 0 && !gone ? 0 : 1), 0)
+      draw(pen, time)
+      pen.restore()
     })
-  }
-
-  /* ---- 오른쪽 아래: 실행 콘솔 & 점수 변화 막대 ---- */
-
-  function drawConsoleAndChart(pen, time, view) {
-    const { termBox, chartBox, narrow } = P
-
-    paper(pen, termBox.x, termBox.y, termBox.w, termBox.h, 5)
-    pen.fillStyle = rgba(INK, 0.92)
-    pen.beginPath()
-    pen.roundRect(termBox.x, termBox.y, termBox.w, 22, [5, 5, 0, 0])
-    pen.fill()
-    text(pen, termBox.x + 10, termBox.y + 15, view.L('실행 콘솔', 'Console'), 1, { size: 11, weight: 600, color: [255, 255, 255] })
-
-    const errNow = lit(time, 8.8, 12.6)
-    if (errNow > 0) {
-      pen.strokeStyle = rgba(CORAL, 0.9 * errNow)
-      pen.lineWidth = 2.2
-      pen.beginPath()
-      pen.roundRect(termBox.x, termBox.y, termBox.w, termBox.h, 5)
-      pen.stroke()
-    }
-
-    const logLines = []
-    if (time >= 7.6) logLines.push({ t: '$ python train.py', c: INK, a: phase(time, 7.6, 8.1) })
-    if (time >= 8.9) {
-      logLines.push({
-        t: narrow ? "Error: 'Group'" : "Error: KeyError 'Group' (line 3)",
-        c: CORAL,
-        a: phase(time, 8.9, 9.4) * (time >= 17.6 ? 0.55 : 1),
-        bold: time < 17.6,
-      })
-    }
-    if (time >= 17.6) {
-      logLines.push({
-        t: narrow ? view.L('OK  0.78 (2차)', 'OK  0.78 (R2)') : 'OK  run 2  score = 0.78 (+0.16)',
-        c: SAGE,
-        a: phase(time, 17.6, 18.2),
-        bold: true,
-      })
-    }
-    if (time >= 21.6) {
-      logLines.push({
-        t: narrow ? view.L('OK  0.86 (3차)', 'OK  0.86 (R3)') : 'OK  run 3  score = 0.86 (+0.08)',
-        c: TEAL,
-        a: phase(time, 21.6, 22.2),
-        bold: true,
-      })
-    }
-
-    logLines.forEach((item, i) => {
-      const ly = termBox.y + 40 + i * (narrow ? 28 : 18)
-      text(pen, termBox.x + 10, ly, item.t, item.a, { size: 11, weight: item.bold ? 600 : 400, font: MONO, color: item.c })
-    })
-
-    // 점수 변화 막대그래프
-    paper(pen, chartBox.x, chartBox.y, chartBox.w, chartBox.h, 5)
-    text(pen, chartBox.x + 10, chartBox.y + 18, narrow ? view.L('점수 변화 (모의)', 'Score (sim.)') : view.L('검증 점수 변화 (모의)', 'Validation score (sim.)'), 1, { size: 11.5, weight: 600, color: TEAL })
-
-    const baseLine = chartBox.y + chartBox.h - 24
-    const maxH = narrow ? 104 : 62
-    pen.strokeStyle = rgba(INK, 0.35)
+    pen.restore()
+    const [x, y, w, h] = P.stage
+    pen.strokeStyle = '#d4dfe1'
     pen.lineWidth = 1
     pen.beginPath()
-    pen.moveTo(chartBox.x + 14, baseLine)
-    pen.lineTo(chartBox.x + chartBox.w - 14, baseLine)
+    pen.roundRect(x, y, w, h, 14)
     pen.stroke()
-
-    const runs = [
-      { label: view.L('기준', 'Base'), val: 0.62, at: 0.5, col: BLUE, err: false },
-      { label: view.L('1차', 'R1'), val: 0, at: 9.2, col: CORAL, err: true },
-      { label: view.L('2차', 'R2'), val: 0.78, at: 18.0, col: SAGE, err: false },
-      { label: view.L('3차', 'R3'), val: 0.86, at: 21.8, col: TEAL, err: false },
-    ]
-    const slotW = (chartBox.w - 28) / runs.length
-    const barW = narrow ? 22 : 34
-
-    runs.forEach((r, i) => {
-      const cx = chartBox.x + 14 + slotW * (i + 0.5)
-      const g = phase(time, r.at, r.at + 0.7)
-      text(pen, cx, baseLine + 15, r.label, 0.9, { size: 11, align: 'center' })
-      if (g <= 0) return
-      if (r.err) {
-        pen.fillStyle = rgba(CORAL, 0.16 * g)
-        pen.beginPath()
-        pen.roundRect(cx - barW / 2, baseLine - 24, barW, 24, 4)
-        pen.fill()
-        text(pen, cx, baseLine - 8, view.L('오류', 'Err'), g, { size: 11, weight: 600, align: 'center', color: CORAL })
-      } else {
-        const bh = maxH * ((r.val - 0.35) / 0.6) * g
-        const hot = lit(time, r.at, r.at + 1.1)
-        if (hot > 0) {
-          pen.fillStyle = rgba(MARK, 0.6 * hot)
-          pen.fillRect(cx - barW / 2 - 3, baseLine - bh - 3, barW + 6, bh + 3)
-        }
-        pen.fillStyle = rgba(r.col, 0.9)
-        pen.beginPath()
-        pen.roundRect(cx - barW / 2, baseLine - bh, barW, bh, [4, 4, 0, 0])
-        pen.fill()
-        text(pen, cx, baseLine - bh - 5, r.val.toFixed(2), g, { size: 11, weight: 600, font: MONO, align: 'center', color: r.col })
-      }
-    })
-  }
-
-  /* ---- 연결선과 스파크 ---- */
-
-  function drawFlows(pen, time) {
-    const { agent, trainDoc, termBox, barrierX, prepZone, narrow } = P
-    const sc = narrow ? 0.7 : 0.86
-    const labelBottom = agent[1] + 29 * sc + 18
-    const toTrain = narrow ? [agent[0], trainDoc.y] : [trainDoc.x, trainDoc.y + 100]
-    const trainOut = [trainDoc.x + trainDoc.w * 0.5, trainDoc.y + trainDoc.h]
-    const termIn = [termBox.x + termBox.w * 0.5, termBox.y]
-    const termBack = narrow ? [termBox.x + termBox.w * 0.7, termBox.y] : [termBox.x, termBox.y + 44]
-    const hitPt = narrow ? [barrierX + 4, prepZone.y + 100] : [barrierX + 6, 178]
-
-    // 에이전트 <-> train.py <-> 콘솔 루프 점선 (라벨과 겹치지 않음)
-    pen.save()
-    pen.setLineDash([4, 4])
-    pen.strokeStyle = rgba(TEAL, 0.36)
-    pen.lineWidth = 1.3
-    pen.beginPath()
-    if (narrow) {
-      pen.moveTo(agent[0], labelBottom)
-      pen.lineTo(toTrain[0], toTrain[1])
-    } else {
-      pen.moveTo(agent[0] + 26, agent[1] - 10)
-      pen.lineTo(toTrain[0], toTrain[1])
-      pen.moveTo(termBack[0], termBack[1])
-      pen.lineTo(agent[0] + 24, agent[1] + 18)
-    }
-    pen.moveTo(trainOut[0], trainOut[1])
-    pen.lineTo(termIn[0], termIn[1])
-    pen.stroke()
-    pen.restore()
-
-    const sparkStart = narrow ? [agent[0], labelBottom] : [agent[0] + 24, agent[1] - 4]
-    spark(pen, sparkStart, toTrain, -0.08, (time - 3.0) / 0.85)
-    spark(pen, trainOut, termIn, 0, (time - 6.8) / 0.85)
-    spark(pen, termBack, [agent[0] + (narrow ? 0 : 20), agent[1] + 14], 0.12, (time - 10.6) / 1.0, CORAL)
-    spark(pen, sparkStart, toTrain, -0.08, (time - 12.2) / 0.85)
-    spark(pen, trainOut, termIn, 0, (time - 16.8) / 0.85, SAGE)
-    spark(pen, sparkStart, toTrain, -0.08, (time - 19.6) / 0.75)
-    spark(pen, trainOut, termIn, 0, (time - 20.9) / 0.75, TEAL)
-
-    const tryT = (time - 23.0) / 0.9
-    if (tryT > 0 && tryT < 1) {
-      spark(pen, [agent[0] - 24 * sc, agent[1]], hitPt, 0, tryT, CORAL)
-    }
-    const bounceT = (time - 24.0) / 0.7
-    if (bounceT > 0 && bounceT < 1) {
-      spark(pen, hitPt, [agent[0] - 30 * sc, agent[1] + 16], 0.14, bounceT, CORAL)
-    }
-  }
-
-  function paint(pen, time, view) {
-    const { W, H } = P
-    pen.globalAlpha = 1
-    pen.globalCompositeOperation = 'source-over'
-    pen.fillStyle = '#e9eeee'
-    pen.fillRect(0, 0, W, H)
-
-    drawProtected(pen, time, view)
-    drawTrain(pen, time, view)
-    drawConsoleAndChart(pen, time, view)
-    drawFlows(pen, time)
-    drawCenter(pen, time, view)
   }
 
   conceptAnimation({
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 656] : [722, 476]),
-    setup(view) {
-      setup(view)
-    },
+    size: ({ narrow }) => (narrow ? [350, 604] : [722, 458]),
+    setup,
     paint,
-    caption(time, { L }) {
-      if (time < 7.5) return L('원본 데이터와 채점 기준이 담긴 prepare.py는 잠겨 있다. AI 에이전트는 수정 가능한 train.py의 코드를 고쳐 새 실험을 준비한다.', 'prepare.py holds the raw data and scoring rules behind a lock. The AI agent edits train.py to prepare a new experiment.')
-      if (time < 12.2) return L('수정한 코드를 콘솔에서 실행하자 열 이름 대소문자 불일치로 1차 오류가 발생한다. 에이전트가 빨간 오류 메시지를 읽고 원인을 확인한다.', 'Running the code in the console triggers a first error from a column-name case mismatch. The agent reads the red error message to locate the cause.')
-      if (time < 17.4) return L('에이전트가 오류가 난 코드 줄을 찾아 열 이름을 바로 고친다. 실패한 시도는 콘솔에 기록하고 다음 실행으로 넘어간다.', 'The agent locates the failing line and fixes the column name. It logs the failed attempt in the console and moves to the next run.')
-      if (time < 22.8) return L('고친 코드를 다시 실행하자 오류가 사라지고 검증 점수가 차례로 오른다. 정해진 규칙 안에서 디지털 반복 루프가 빠르게 돌아간다.', 'Re-running the fixed code succeeds and the validation score rises across runs. Within fixed rules, the digital loop iterates quickly.')
-      if (time < 27.2) return L('에이전트가 잠긴 prepare.py를 건드리려 하면 작업 경계가 수정을 막는다. 채점 기준과 원본 데이터는 그대로 보호된다.', 'When the agent tries to touch the locked prepare.py, the guardrail blocks the edit. The scoring rubric and raw data stay protected.')
-      return L('30분에서 60분마다 사람이 원본 보존과 수정 코드, 점수 재현을 직접 검토한다. 에이전트의 빠른 반복과 사람의 점검이 맞물려 작동한다.', 'Every 30 to 60 minutes, a human reviews raw-data integrity, code edits, and score reproducibility. Fast agent loops work alongside human inspection.')
+    caption(time) {
+      if (time < CUT1) return '고정 평가 파일 prepare.py는 읽기 전용으로 잠가 두고, 사람은 지침서 program.md에 규칙을 적습니다. AI 에이전트는 실험 대상 코드 train.py만 고칠 수 있습니다.'
+      if (time < 14.8) return '에이전트가 train.py를 수정해 5분 훈련을 돌리면 고정된 채점 기준으로 예측 오차 val_bpb를 잽니다. 1차 시도에서 오차가 1.12에서 1.04로 줄어 변경을 저장합니다.'
+      if (time < CUT2) return '2차 시도에서 오차가 1.18로 나빠지자 코드를 바로 되돌리고 실패 이력을 기록합니다. 이어 3차 시도에서 0.99로 개선된 설정을 저장합니다.'
+      if (time < 25.5) return '에이전트가 잠긴 prepare.py를 건드리려 하면 읽기 전용 경계가 접근을 차단합니다. 채점 기준과 원본 데이터는 그대로 보호됩니다.'
+      return '아침이 되면 사람이 원본 잠금과 실패 및 개선 이력, 점수 재현을 확인합니다. 밤새 쌓인 디지털 결과 가운데 소수 후보만 골라 실제 wet lab 실험으로 넘깁니다.'
     },
-    alt: ({ L }) =>
-      L(
-        '왼쪽의 자물쇠가 걸린 읽기 전용 prepare.py가 경계로 보호되고 가운데 AI 에이전트가 오른쪽 위 train.py를 수정해 아래 콘솔에서 실행한다. 1차 오류를 자동 수정해 재실행하자 점수가 0.62에서 0.86으로 오른다. prepare.py 수정 시도는 경계에서 차단되며 30분에서 60분마다 사람이 결과를 검토한다.',
-        'A locked read-only prepare.py is protected on the left while a central AI agent edits train.py and runs it in the console below. After automatically fixing an initial error, validation score rises from 0.62 to 0.86. Any edit attempt on prepare.py is blocked by the boundary, and a human reviews outputs every 30 to 60 minutes.'
-      ),
+    alt: () =>
+      '1단계에서는 고정 평가 파일 prepare.py를 잠그고 연구 지침서 program.md와 수정 가능한 train.py의 역할을 나눕니다. 2단계에서는 에이전트가 train.py를 수정해 모의 예측 오차 val_bpb를 1.12에서 1.04와 0.99로 개선한 시도는 저장하고 1.18로 악화된 2차 시도는 실패 이력을 남긴 채 되돌립니다. 3단계에서는 prepare.py 수정 시도가 경계에서 차단된 뒤 사람이 아침 검토로 원본 잠금, 이력, 점수 재현을 확인하고 선별한 소수 후보만 wet lab 배양 접시로 투입합니다.',
   })
 })()
 </script>
