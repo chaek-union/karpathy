@@ -3,561 +3,537 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>베이스 모델 이어쓰기와 SFT 대화 규약</title>
+<title>베이스 모델 이어쓰기, SFT 특수 토큰 대화 규약, 그리고 말투와 사실 정확성의 분리</title>
 </head>
 <body>
-<noscript><img src="ch07-sft-dialogue-tokens.png" alt="베이스 모델의 시험 문항 이어쓰기와 지도 미세조정 특수 토큰 대화 규약 비교" style="width:100%"></noscript>
+<noscript><img src="ch07-sft-dialogue-tokens.png" alt="1막에서는 베이스 모델이 미토콘드리아 질문 뒤에 시험 문항을 계속 이어 쓰는 반면, SFT 모범 대화 학습으로 가중치를 조정한 어시스턴트가 직접 답하는 전환을 보입니다. 2막에서는 1차원 토큰 줄의 system, user, assistant, end 경계 표지와 매 차례 앞선 대화 전체를 다시 입력하는 다회차 누적을 보입니다. 3막에서는 같은 친절한 말투에서 수용체 이름 한 글자만 다른 답변 A와 답변 B, 그리고 소아과 임상 평가 118건에서 평가 모델 4종이 위험 답변을 89~100% 통과시킨 결과를 통해 원문 대조가 필요함을 보입니다." style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="ch09-sft-parts.js"></script>
 <script>
 /*
- * 7장. 대화 데이터와 지도 미세조정(SFT).
+ * 9장. 베이스 모델 이어쓰기 -> SFT 특수 토큰 대화 규약 -> 말투와 사실 정확성의 분리.
  *
- * 왼쪽 베이스 모델 문서에 질문을 넣으면 웹 문서 패턴을 따라 시험 문제 목록이 계속 이어진다.
- * 오른쪽에서는 모범 대화 카드가 들어온 뒤 <system>, <user>, <assistant>, <end> 특수 토큰
- * 꼬리표가 노란 형광과 함께 차례로 맞물리고, 모델이 핵심 단계를 답한 뒤 <end>에서 멈춘다.
- * 아래 띠는 말투 형식 훈련과 사실 검증이 별개임을 보여 준다.
+ * 한 번에 한 막만 무대 전체를 쓴다.
+ * 1막: 베이스 모델의 시험 문항 이어쓰기 대 SFT 모범 대화 학습(효소 열변성) -> 미토콘드리아 직접 답변.
+ * 2막: 1차원 토큰 줄의 <system>, <user>, <assistant>, <end> 경계 표지와 다회차 전체 문맥 재입력.
+ * 3막: 같은 말투의 답변 A 대 답변 B(수용체 이름 1글자 차이)와 소아과 임상 평가 118건(4종 89~100% 통과) -> 원문 대조.
+ * 학생, 로봇, 대화창, 검증 연구자는 ch09-sft-parts.js의 벡터 그림이다.
  */
 (() => {
   const { clamp, mix, phase } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const DEEP = [214, 150, 20]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const GREEN = [58, 142, 128]
-  const PURPLE = [150, 112, 168]
-  const MONO = "ui-monospace, Menlo, Consolas, 'PyeojinGothic', monospace"
-  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
+  const END = 32.0
+  const CUT1 = 10.5
+  const CUT2 = 21.5
 
-  // 시각(초)
-  const BASE_Q = [0.6, 2.5]
-  const BASE_L2 = [3.1, 5.1]
-  const BASE_L3 = [5.4, 7.2]
-  const BASE_L4 = [7.5, 9.2]
-  const BASE_END_TAG = 9.5
-  const SFT_CARDS = [10.4, 13.6]
-  const TOK_SYS = 13.8
-  const TOK_USR = 15.6
-  const TOK_AST = 17.4
-  const ANS_START = 18.8
-  const TOK_END = 23.6
-  const BANNER = 25.4
-  const END = 30
+  const WHITE = [255, 255, 255]
+  const INK = [34, 48, 78]
+  const DARK_INK = [15, 23, 42]
+  const SOFT = [86, 100, 128]
+  const NAVY = [34, 51, 92]
+  const NAVY2 = [60, 84, 136]
+  const T_MODEL = [220, 230, 245]
+  const LIGHT_BLUE = [242, 246, 252]
+  const TEAL = [0, 160, 135]
+  const TEAL_TXT = [12, 108, 92]
+  const MINT = [212, 239, 233]
+  const AMBER = [230, 159, 0]
+  const AMBER_TXT = [132, 76, 4]
+  const CREAM = [252, 233, 184]
+  const CORAL = [230, 75, 53]
+  const CORAL_TXT = [166, 46, 30]
+  const ROSE = [252, 232, 228]
+  const PLUM_TXT = [94, 46, 114]
+  const LILAC = [239, 229, 238]
+  const ACT_COL = [NAVY2, TEAL_TXT, AMBER_TXT]
+  const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
+
+  const rgb = (c, a = 1) => `rgba(${c.map(Math.round).join(',')},${a})`
 
   let P
 
-  function setup(view) {
-    const { narrow } = view
-    const W = narrow ? 350 : 722
-    const H = narrow ? 656 : 472
-    if (narrow) {
-      P = {
-        W, H, narrow,
-        left: { x: 14, y: 36, w: 322, h: 196 },
-        right: { x: 14, y: 274, w: 322, h: 300 },
-        banner: { x: 14, y: 588, w: 322, h: 56 },
-        font: view.font,
-      }
-    } else {
-      P = {
-        W, H, narrow,
-        left: { x: 18, y: 40, w: 326, h: 354 },
-        right: { x: 366, y: 40, w: 338, h: 354 },
-        banner: { x: 18, y: 410, w: 686, h: 46 },
-        font: view.font,
-      }
+  /* ---- 벡터 그림 캐시 ---- */
+  const paths = {}
+  let cache = {}
+  function sprite(name, w, dense) {
+    const [aw, ah, list] = SFT_ART[name]
+    const px = Math.max(8, Math.ceil((w * dense) / 4) * 4)
+    const key = `${name}|${px}`
+    if (cache[key]) return cache[key]
+    paths[name] ??= list.map(([fill, line, d]) => [fill, line, new Path2D(d)])
+    const c = document.createElement('canvas')
+    c.width = px
+    c.height = Math.ceil((px * ah) / aw)
+    const p = c.getContext('2d')
+    p.scale(px / aw, px / aw)
+    p.lineWidth = 7
+    p.lineJoin = 'round'
+    for (const [fill, line, path] of paths[name]) {
+      if (fill) { p.fillStyle = fill; p.fill(path) }
+      if (line) { p.strokeStyle = line; p.stroke(path) }
     }
+    return (cache[key] = c)
   }
-
-  function paper(pen, x, y, w, h, r = 6, blur = 11) {
+  const ratio = (name) => SFT_ART[name][1] / SFT_ART[name][0]
+  function art(pen, name, x, y, w, { alpha = 1 } = {}) {
+    if (alpha <= 0.004 || w <= 0.5) return
+    const h = w * ratio(name)
     pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.2)'
-    pen.shadowBlur = blur
-    pen.shadowOffsetY = 3
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, r)
-    pen.fill()
+    pen.globalAlpha *= alpha
+    pen.drawImage(sprite(name, w, P.dense), x - w / 2, y - h / 2, w, h)
     pen.restore()
-    pen.strokeStyle = 'rgba(38,56,58,0.18)'
-    pen.lineWidth = 0.8
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, r)
-    pen.stroke()
   }
 
-  function txt(pen, x, y, str, alpha, { size = 12, weight = 400, align = 'left', color = INK, font = P.font } = {}) {
-    if (alpha <= 0) return
-    pen.font = `${weight} ${size}px ${font}`
+  /* ---- 기본 도형 ---- */
+  function text(pen, x, y, str, { size = 12, weight = 400, align = 'left', color = INK, font = P.font, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${font}`
     pen.textAlign = align
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
+    pen.textBaseline = 'middle'
+    pen.fillStyle = rgb(color, alpha)
+    pen.fillText(str, x, y + 0.5)
   }
-
-  function marker(pen, x, y, w, h, t, alpha = 0.65) {
-    if (t <= 0 || alpha <= 0) return
-    pen.fillStyle = rgba(MARK, alpha)
+  function round(pen, x, y, w, h, r, fill, stroke, lw = 1) {
     pen.beginPath()
-    pen.roundRect(x, y, Math.max(0, w * t), h, 3)
-    pen.fill()
+    pen.roundRect(x, y, w, h, r)
+    if (fill) { pen.fillStyle = Array.isArray(fill) ? rgb(fill) : fill; pen.fill() }
+    if (stroke) { pen.strokeStyle = Array.isArray(stroke) ? rgb(stroke) : stroke; pen.lineWidth = lw; pen.stroke() }
   }
-
-  function typedText(pen, x, y, str, t, { size = 12.5, weight = 400, color = INK, font = P.font, cursor = false, highlight = 0 } = {}) {
-    if (t <= 0) return 0
-    pen.font = `${weight} ${size}px ${font}`
-    pen.textAlign = 'left'
-    const fullW = pen.measureText(str).width
-    const shown = Math.max(0, Math.min(str.length, Math.floor(str.length * t + 0.001)))
-    const sub = t >= 1 ? str : str.slice(0, shown)
-    const subW = pen.measureText(sub).width
-    if (highlight > 0 && subW > 0) {
-      marker(pen, x - 3, y - size + 1, subW + 6, size + 4, 1, 0.58 * highlight)
-    }
-    pen.fillStyle = rgba(color, 1)
-    pen.fillText(sub, x, y)
-    if (cursor && t > 0 && t < 1) {
-      pen.fillStyle = rgba(DEEP, 0.95)
-      pen.fillRect(x + subW + 2, y - size + 1, 2, size + 2)
-    }
-    return fullW
-  }
-
-  function tokenTag(pen, x, y, label, hue, come, glow) {
-    if (come <= 0) return 0
+  function sheet(pen, x, y, w, h, { r = 10, fill = '#fff', stroke = '#dce4ec', glow = 0, glowColor = NAVY2 } = {}) {
     pen.save()
-    pen.font = `600 11.5px ${MONO}`
-    const tw = pen.measureText(label).width
-    const pw = tw + 14
-    const ph = 21
-    const dx = -16 * (1 - come)
-    const sc = 0.88 + 0.12 * come
-    pen.globalAlpha = come
-    pen.translate(x + dx + pw / 2, y - ph / 2)
-    pen.scale(sc, sc)
-    pen.translate(-pw / 2, -ph / 2)
-    if (glow > 0) {
-      pen.fillStyle = rgba(MARK, 0.85 * glow)
-      pen.beginPath()
-      pen.roundRect(-4, -4, pw + 8, ph + 8, 7)
-      pen.fill()
-    }
-    pen.fillStyle = '#fff'
-    pen.beginPath()
-    pen.roundRect(0, 0, pw, ph, 5)
-    pen.fill()
-    pen.fillStyle = rgba(hue, 0.14)
-    pen.beginPath()
-    pen.roundRect(0, 0, pw, ph, 5)
-    pen.fill()
-    pen.strokeStyle = rgba(hue, 0.9)
-    pen.lineWidth = 1.3
-    pen.stroke()
-    // 물리적 꼬리표 구멍 장식
-    pen.fillStyle = rgba(hue, 0.9)
-    pen.fillRect(0, 4, 3, ph - 8)
-    pen.textAlign = 'left'
-    pen.fillStyle = rgba(hue, 1)
-    pen.fillText(label, 8, 14.5)
+    pen.shadowColor = glow > 0.02 ? rgb(glowColor, 0.22 * glow) : 'rgba(34,48,78,0.09)'
+    pen.shadowBlur = glow > 0.02 ? 14 : 9
+    pen.shadowOffsetY = glow > 0.02 ? 3 : 2.5
+    round(pen, x, y, w, h, r, fill)
     pen.restore()
-    return pw
+    round(pen, x, y, w, h, r, null, glow > 0.02 ? rgb(glowColor, 0.65) : stroke, glow > 0.02 ? 1.5 : 1)
+  }
+  function pill(pen, x, y, w, h, label, { fill = T_MODEL, color = INK, size = 11.2, weight = 600, stroke = null, font = P.font, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    round(pen, x, y, w, h, h / 2, fill, stroke, 1.1)
+    text(pen, x + w / 2, y + h / 2, label, { size, weight, align: 'center', color, font })
+    pen.restore()
+  }
+  function tokTag(pen, x, y, w, h, label, fill, stroke, color, alpha = 1) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    round(pen, x, y, w, h, 5, fill, stroke, 1.3)
+    text(pen, x + w / 2, y + h / 2, label, { size: 11, weight: 700, align: 'center', color, font: MONO })
+    pen.restore()
+  }
+  function arrowDown(pen, x, y1, y2, color, alpha = 1) {
+    if (alpha <= 0.004) return
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.strokeStyle = rgb(color)
+    pen.lineWidth = 1.8
+    pen.beginPath(); pen.moveTo(x, y1); pen.lineTo(x, y2 - 6); pen.stroke()
+    pen.fillStyle = rgb(color)
+    pen.beginPath(); pen.moveTo(x, y2); pen.lineTo(x - 4, y2 - 7); pen.lineTo(x + 4, y2 - 7); pen.closePath(); pen.fill()
+    pen.restore()
   }
 
-  function drawBasePanel(pen, time, view) {
-    const { left, narrow } = P
-    const { L } = view
-    const { x, y, w, h } = left
-    const come = phase(time, 0, 0.6)
-    txt(pen, x + 2, y - 11, L('베이스 모델 (단순 이어쓰기)', 'Base model (next-token continuation)'), come, { size: 13, weight: 600, color: INK })
-
-    pen.save()
-    pen.globalAlpha = come
-    paper(pen, x, y + 10 * (1 - come), w, h, 7, 12)
-    // 상단 문서 띠
-    pen.fillStyle = rgba(INK, 0.06)
-    pen.beginPath()
-    pen.roundRect(x, y + 10 * (1 - come), w, 28, [7, 7, 0, 0])
-    pen.fill()
-    const topY = y + 10 * (1 - come)
-    txt(pen, x + 14, topY + 18, L('웹 문서 이어쓰기 창', 'Web-text document stream'), 0.82, { size: 11.5, weight: 600, color: INK })
-
-    // 위쪽 희미한 배경 웹 문서 줄(사전학습 문맥 느낌)
-    if (!narrow) {
-      pen.fillStyle = rgba(INK, 0.12)
-      ;[0.82, 0.64].forEach((r, i) => pen.fillRect(x + 16, topY + 42 + i * 9, (w - 32) * r, 3))
-      pen.strokeStyle = rgba(INK, 0.12)
-      pen.lineWidth = 0.8
-      pen.beginPath()
-      pen.moveTo(x + 16, topY + 66)
-      pen.lineTo(x + w - 16, topY + 66)
-      pen.stroke()
+  function setup(view) {
+    const narrow = view.narrow
+    const W = narrow ? 350 : 722
+    const H = narrow ? 604 : 458
+    P = {
+      W, H, narrow, font: view.font, dense: Math.max(2, window.devicePixelRatio || 2),
+      tabs: narrow ? [12, 10, 326, 30] : [14, 12, 694, 32],
+      stage: narrow ? [12, 48, 326, 544] : [14, 52, 694, 394],
     }
+  }
 
-    const row0 = narrow ? topY + 52 : topY + 96
-    const gap = narrow ? 28 : 42
-
-    // 입력 질문 1번
-    const qT = clamp((time - BASE_Q[0]) / (BASE_Q[1] - BASE_Q[0]))
-    const qFlash = phase(time, BASE_Q[0], BASE_Q[0] + 0.3) * (1 - phase(time, BASE_Q[1] + 0.4, BASE_Q[1] + 1.2))
-    if (qT > 0) {
-      // 입력 배지
-      pen.fillStyle = rgba(BLUE, 0.14)
-      pen.beginPath()
-      pen.roundRect(x + 14, row0 - 16, narrow ? 42 : 46, 20, 4)
-      pen.fill()
-      txt(pen, x + (narrow ? 35 : 37), row0 - 2, L('입력', 'In'), 1, { size: 11, weight: 600, align: 'center', color: BLUE })
-      typedText(
-        pen,
-        x + (narrow ? 64 : 68),
-        row0 - 1,
-        L('1. 세포 호흡이란?', '1. What is cellular respiration?'),
-        qT,
-        { size: narrow ? 12 : 13, weight: 600, color: INK, cursor: true, highlight: qFlash }
-      )
-    }
-
-    // 이어 써지는 시험 문항들
-    const lines = [
-      { t0: BASE_L2[0], t1: BASE_L2[1], text: L('2. 유전자 발현이란?', '2. What is gene expression?') },
-      { t0: BASE_L3[0], t1: BASE_L3[1], text: L('3. DNA 복제란?', '3. What is DNA replication?') },
-      { t0: BASE_L4[0], t1: BASE_L4[1], text: L('4. 효소의 활성 부위는?', '4. What is an enzyme active site?') },
-    ]
-    const showLines = narrow ? lines.slice(0, 2) : lines
-    showLines.forEach((ln, i) => {
-      const t = clamp((time - ln.t0) / (ln.t1 - ln.t0))
-      if (t <= 0) return
-      const ly = row0 + gap * (i + 1)
-      const hi = 1 - phase(time, ln.t1 + 0.1, ln.t1 + 0.9)
-      // 왼쪽에 '이어쓰기' 세로선
-      pen.fillStyle = rgba(CORAL, 0.7)
-      pen.fillRect(x + 16, ly - 13, 3, 16)
-      typedText(pen, x + 28, ly, ln.text, t, {
-        size: narrow ? 12 : 12.5,
-        weight: 400,
-        color: CORAL,
-        cursor: true,
-        highlight: hi,
+  function paintTabs(pen, time) {
+    const [tx, ty, tw, th] = P.tabs
+    const labels = P.narrow
+      ? ['1. 베이스 대 SFT', '2. 특수 토큰', '3. 말투 대 사실']
+      : ['1. 베이스 대 SFT 전환', '2. 특수 토큰과 다회차 재입력', '3. 말투와 사실 정확성의 분리']
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    const gap = 8
+    const w = (tw - gap * 2) / 3
+    labels.forEach((lb, i) => {
+      const x = tx + i * (w + gap)
+      const active = i === cur
+      round(pen, x, ty, w, th, 9, active ? rgb(ACT_COL[i], 0.14) : '#f3f6f8', active ? rgb(ACT_COL[i], 0.72) : '#d8e1e8', active ? 1.5 : 1)
+      text(pen, x + w / 2, ty + th / 2, lb, {
+        size: P.narrow ? 11.2 : 12,
+        weight: active ? 700 : 500,
+        align: 'center',
+        color: active ? ACT_COL[i] : SOFT,
       })
     })
-
-    // 4번 뒤에도 계속 깜박이는 커서(종료 경계 없음)
-    const afterAll = phase(time, narrow ? BASE_L3[1] : BASE_L4[1], (narrow ? BASE_L3[1] : BASE_L4[1]) + 0.3)
-    if (afterAll > 0) {
-      const ly = row0 + gap * (showLines.length + 1)
-      const label = narrow ? L('4. 효소의 활성 부위는...', '4. What is an active site...') : L('5. 엽록체의 기능은...', '5. What do chloroplasts do?...')
-      txt(pen, x + 28, ly, label, 0.45 * afterAll, { size: narrow ? 11.5 : 12, color: CORAL })
-      const blink = Math.sin(6.5 * time) > -0.2 ? 1 : 0.15
-      pen.font = `400 ${narrow ? 11.5 : 12}px ${P.font}`
-      const lw = pen.measureText(label).width
-      pen.fillStyle = rgba(CORAL, 0.85 * blink * afterAll)
-      pen.fillRect(x + 31 + lw, ly - 11, 2, 13)
-    }
-
-    // 하단 상태 띠: 종료 경계 없음
-    const tagCome = phase(time, BASE_END_TAG, BASE_END_TAG + 0.6)
-    if (tagCome > 0) {
-      const by = topY + h - (narrow ? 32 : 42)
-      pen.fillStyle = rgba(CORAL, 0.12 * tagCome)
-      pen.beginPath()
-      pen.roundRect(x + 14, by, w - 28, narrow ? 24 : 28, 5)
-      pen.fill()
-      pen.strokeStyle = rgba(CORAL, 0.55 * tagCome)
-      pen.lineWidth = 1
-      pen.stroke()
-      txt(
-        pen,
-        x + w / 2,
-        by + (narrow ? 16 : 18.5),
-        L('시험 문제 목록만 계속 이어씀 (종료 경계 없음)', 'Keeps extending exam list (no stop boundary)'),
-        tagCome,
-        { size: 11.5, weight: 600, align: 'center', color: CORAL }
-      )
-    }
-    pen.restore()
   }
 
-  function drawMiniCard(pen, cx, cy, tilt, idx, alpha, glow, view) {
-    if (alpha <= 0) return
-    const cw = 64
-    const ch = 44
-    pen.save()
-    pen.globalAlpha = alpha
-    pen.translate(cx, cy)
-    pen.rotate(tilt)
-    if (glow > 0) {
-      pen.fillStyle = rgba(MARK, 0.75 * glow)
-      pen.beginPath()
-      pen.roundRect(-cw / 2 - 4, -ch / 2 - 4, cw + 8, ch + 8, 6)
-      pen.fill()
-    }
-    paper(pen, -cw / 2, -ch / 2, cw, ch, 4, 8)
-    pen.fillStyle = rgba(TEAL, 0.9)
-    pen.beginPath()
-    pen.roundRect(-cw / 2, -ch / 2, cw, 12, [4, 4, 0, 0])
-    pen.fill()
-    txt(pen, -cw / 2 + 6, -ch / 2 + 25, 'Q', 0.9, { size: 11, weight: 600, color: BLUE })
-    pen.fillStyle = rgba(INK, 0.35)
-    pen.fillRect(-cw / 2 + 19, -ch / 2 + 19, 36, 3)
-    txt(pen, -cw / 2 + 6, -ch / 2 + 37, 'A', 0.9, { size: 11, weight: 600, color: TEAL })
-    pen.fillStyle = rgba(TEAL, 0.45)
-    pen.fillRect(-cw / 2 + 19, -ch / 2 + 31, 32, 3)
-    pen.restore()
-  }
-
-  function drawSftPanel(pen, time, view) {
-    const { right, left, narrow } = P
-    const { L } = view
-    const { x, y, w, h } = right
-    const panelCome = phase(time, SFT_CARDS[0] - 0.3, SFT_CARDS[0] + 0.5)
-    txt(pen, x + 2, y - 11, L('SFT 어시스턴트 (특수 토큰 규약)', 'SFT assistant (special token protocol)'), Math.max(0.25, panelCome), {
-      size: 13,
-      weight: 600,
-      color: TEAL,
-    })
-
-    // 패널 문서 틀
-    pen.save()
-    pen.globalAlpha = Math.max(0.22, panelCome)
-    paper(pen, x, y, w, h, 7, 12)
-    pen.fillStyle = rgba(TEAL, 0.09)
-    pen.beginPath()
-    pen.roundRect(x, y, w, 28, [7, 7, 0, 0])
-    pen.fill()
-    txt(pen, x + 14, y + 18, L('1차원 대화 토큰 줄', '1D conversation token stream'), 0.92, { size: 11.5, weight: 600, color: TEAL })
-    pen.restore()
-
-    // 모범 대화 카드 3장이 날아와 우측 상단 묶음으로 모임
-    const dockX = x + w - 42
-    const dockY = y + (narrow ? 48 : 54)
-    for (let i = 0; i < 3; i++) {
-      const t0 = SFT_CARDS[0] + i * 0.45
-      const fly = phase(time, t0, t0 + 1.1)
-      const settle = phase(time, t0 + 1.1, t0 + 1.9)
-      if (fly <= 0) continue
-      const sx = narrow ? x + w / 2 + (i - 1) * 55 : left.x + left.w - 20
-      const sy = narrow ? y - 22 : y + 70 + i * 26
-      const mx = x + w * 0.52 + (i - 1) * 18
-      const my = y + (narrow ? 120 : 140)
-      const cx = mix(mix(sx, mx, fly), dockX - i * 4, settle)
-      const cy = mix(mix(sy, my, fly), dockY + i * 3, settle) - 18 * Math.sin(Math.PI * fly)
-      const tilt = mix((i - 1) * 0.14, (i - 1) * 0.04, settle)
-      const glow = phase(time, t0 + 0.5, t0 + 0.9) * (1 - phase(time, t0 + 1.3, t0 + 1.8))
-      drawMiniCard(pen, cx, cy, tilt, i, fly, glow, view)
-    }
-    const deckLabel = phase(time, SFT_CARDS[0] + 1.8, SFT_CARDS[0] + 2.4)
-    if (deckLabel > 0) {
-      txt(pen, dockX, dockY + 38, L('모범 대화', 'Examples'), 0.85 * deckLabel, { size: 11, weight: 600, align: 'center', color: TEAL })
-    }
-
-    if (panelCome <= 0.1) return
-
-    // 세로 연결선(1차원 토큰 시퀀스 레일)
-    const railX = x + 22
-    const ySys = y + (narrow ? 56 : 62)
-    const yUsr = y + (narrow ? 108 : 122)
-    const yAst = y + (narrow ? 160 : 182)
-    const yEnd = y + (narrow ? 260 : 310)
-
-    const railH = mix(0, yEnd - ySys - 10, phase(time, TOK_SYS, TOK_END + 0.5))
-    if (railH > 0) {
-      pen.strokeStyle = rgba(TEAL, 0.28)
-      pen.lineWidth = 2
-      pen.setLineDash([4, 3])
-      pen.beginPath()
-      pen.moveTo(railX, ySys + 4)
-      pen.lineTo(railX, ySys + 4 + railH)
-      pen.stroke()
-      pen.setLineDash([])
-    }
-
-    // 1. <system>
-    const cSys = phase(time, TOK_SYS, TOK_SYS + 0.55)
-    const gSys = phase(time, TOK_SYS, TOK_SYS + 0.25) * (1 - phase(time, TOK_SYS + 0.7, TOK_SYS + 1.3))
-    tokenTag(pen, x + 14, ySys, '<system>', PURPLE, cSys, gSys)
-    const tSys = clamp((time - (TOK_SYS + 0.35)) / 0.9)
-    if (tSys > 0) {
-      typedText(
-        pen,
-        x + 26,
-        ySys + 20,
-        L('생물학 조교처럼 정확히 답하라', 'Explain clearly as a biology tutor'),
-        tSys,
-        { size: narrow ? 11.5 : 12, color: INK, highlight: gSys * 0.8 }
-      )
-    }
-
-    // 2. <user>
-    const cUsr = phase(time, TOK_USR, TOK_USR + 0.55)
-    const gUsr = phase(time, TOK_USR, TOK_USR + 0.25) * (1 - phase(time, TOK_USR + 0.7, TOK_USR + 1.3))
-    tokenTag(pen, x + 14, yUsr, '<user>', BLUE, cUsr, gUsr)
-    const tUsr = clamp((time - (TOK_USR + 0.3)) / 0.8)
-    if (tUsr > 0) {
-      typedText(
-        pen,
-        x + 26,
-        yUsr + 20,
-        L('세포 호흡이란?', 'What is cellular respiration?'),
-        tUsr,
-        { size: narrow ? 12 : 13, weight: 600, color: INK, highlight: gUsr * 0.8 }
-      )
-    }
-
-    // 3. <assistant>
-    const cAst = phase(time, TOK_AST, TOK_AST + 0.55)
-    const gAst = phase(time, TOK_AST, TOK_AST + 0.25) * (1 - phase(time, TOK_AST + 0.8, TOK_AST + 1.5))
-    tokenTag(pen, x + 14, yAst, '<assistant>', TEAL, cAst, gAst)
-
-    const ansLines = narrow
-      ? [
-          L('미토콘드리아에서 포도당을 분해해', 'Cells break down glucose in'),
-          L('ATP를 만드는 과정입니다.', 'mitochondria to make ATP.'),
-          L('해당과정, TCA 회로, 산화적 인산화 순.', 'Glycolysis, TCA cycle, OXPHOS.'),
-        ]
-      : [
-          L('미토콘드리아에서 포도당을 분해해', 'Cells break down glucose in mitochondria'),
-          L('ATP 에너지를 만드는 과정입니다.', 'to generate usable ATP energy.'),
-          L('해당과정, TCA 회로, 산화적 인산화 순입니다.', 'Steps: glycolysis, TCA cycle, OXPHOS.'),
-        ]
-    const ansDur = 1.35
-    const ansGap = narrow ? 19 : 23
-    const boxTop = yAst + 6
-    const boxH = ansLines.length * ansGap + 12
-    if (time >= ANS_START) {
-      const boxAlpha = phase(time, ANS_START, ANS_START + 0.35)
-      pen.fillStyle = rgba(TEAL, 0.06 * boxAlpha)
-      pen.beginPath()
-      pen.roundRect(x + 20, boxTop, w - 34, boxH, 5)
-      pen.fill()
-      pen.fillStyle = rgba(TEAL, 0.8 * boxAlpha)
-      pen.fillRect(x + 20, boxTop + 4, 3, boxH - 8)
-    }
-    ansLines.forEach((line, i) => {
-      const t0 = ANS_START + i * 1.45
-      const t = clamp((time - t0) / ansDur)
-      if (t <= 0) return
-      const hi = 1 - phase(time, t0 + ansDur, t0 + ansDur + 0.7)
-      const isLast = i === ansLines.length - 1
-      typedText(pen, x + 30, boxTop + 18 + i * ansGap, line, t, {
-        size: narrow ? 11.5 : 12,
-        weight: i === 0 ? 600 : 400,
-        color: INK,
-        cursor: !(isLast && time >= TOK_END),
-        highlight: hi,
-      })
-    })
-
-    // 4. <end> 토큰 맞물림 + 생성 종료
-    const cEnd = phase(time, TOK_END, TOK_END + 0.55)
-    const gEnd = phase(time, TOK_END, TOK_END + 0.3) * (1 - phase(time, TOK_END + 1.0, TOK_END + 1.8))
-    if (cEnd > 0) {
-      const endW = tokenTag(pen, x + 14, yEnd, '<end>', CORAL, cEnd, gEnd)
-      // 깔끔한 정지 표시 막대 + 상태 배지
-      const stopX = x + 14 + endW + 10
-      pen.save()
-      pen.globalAlpha = cEnd
-      pen.fillStyle = rgba(GREEN, 0.14)
-      pen.beginPath()
-      pen.roundRect(stopX, yEnd - 21, narrow ? 128 : 148, 21, 5)
-      pen.fill()
-      pen.strokeStyle = rgba(GREEN, 0.6)
-      pen.lineWidth = 1
-      pen.stroke()
-      // 정지 사각형 아이콘
-      pen.fillStyle = rgba(GREEN, 1)
-      pen.fillRect(stopX + 8, yEnd - 15, 8, 8)
-      txt(pen, stopX + 22, yEnd - 6.5, L('응답 완료 후 정지', 'Stops cleanly here'), 1, { size: 11.5, weight: 600, color: GREEN })
-      pen.restore()
-    }
-  }
-
-  function drawBanner(pen, time, view) {
-    const { banner, narrow } = P
-    const { L } = view
-    const come = phase(time, BANNER, BANNER + 0.8)
-    if (come <= 0) return
-    const { x, y, w, h } = banner
-    const dy = 10 * (1 - come)
-    pen.save()
-    pen.globalAlpha = come
-    paper(pen, x, y + dy, w, h, 7, 10)
-    // 왼쪽 경고 띠
-    pen.fillStyle = rgba(CORAL, 0.92)
-    pen.beginPath()
-    pen.roundRect(x, y + dy, 7, h, [7, 0, 0, 7])
-    pen.fill()
-    // 경고 삼각형 아이콘
-    const ix = x + 28
-    const iy = y + dy + h / 2
-    pen.fillStyle = rgba(MARK, 0.95)
-    pen.strokeStyle = rgba(CORAL, 0.95)
-    pen.lineWidth = 1.6
-    pen.beginPath()
-    pen.moveTo(ix, iy - 10)
-    pen.lineTo(ix + 11, iy + 9)
-    pen.lineTo(ix - 11, iy + 9)
-    pen.closePath()
-    pen.fill()
-    pen.stroke()
-    txt(pen, ix, iy + 6, '!', 1, { size: 12, weight: 700, align: 'center', color: INK })
-
-    if (narrow) {
-      txt(pen, x + 48, y + dy + 23, L('말투 형식 훈련 ≠ 사실 검증', 'Tone training ≠ fact verification'), 1, {
-        size: 12.5,
-        weight: 600,
-        color: CORAL,
-      })
-      txt(pen, x + 48, y + dy + 43, L('단정한 답변도 교과서와 원문으로 대조', 'Check fluent replies with primary sources'), 0.9, {
-        size: 11.5,
-        color: INK,
-      })
+  function paintStageBg(pen, actIdx) {
+    const [x, y, w, h] = P.stage
+    const grad = pen.createLinearGradient(x, y, x, y + h)
+    if (actIdx === 0) {
+      grad.addColorStop(0, '#f7faff'); grad.addColorStop(1, '#eef3fa')
+    } else if (actIdx === 1) {
+      grad.addColorStop(0, '#f5fcfa'); grad.addColorStop(1, '#ebf6f3')
     } else {
-      txt(pen, x + 50, y + dy + 28, L('말투 형식 훈련 ≠ 사실 검증', 'Tone training ≠ fact verification'), 1, {
-        size: 13.5,
-        weight: 600,
-        color: CORAL,
-      })
-      txt(pen, x + w - 18, y + dy + 28, L('유창한 어조와 사실 정확성은 별개이므로 원문 대조가 필요하다', 'Fluent tone is separate from truth; verify against sources'), 0.88, {
-        size: 12,
-        align: 'right',
-        color: INK,
-      })
+      grad.addColorStop(0, '#fffbf3'); grad.addColorStop(1, '#f8f3e8')
     }
-    pen.restore()
+    round(pen, x, y, w, h, 14, grad)
   }
 
-  function paint(pen, time, view) {
+  /* ---- 1막: 베이스 모델 이어쓰기 대 SFT 전환 ---- */
+  function drawAct1(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const pBase = phase(time, 0.8, 3.0)
+    const pSft = phase(time, 3.2, 5.2)
+    const pReply = phase(time, 5.4, 7.4)
+
+    if (!P.narrow) {
+      // 좌측: 베이스 모델 (시험 문항 이어쓰기)
+      const lx = sx + 18
+      const lw = 312
+      sheet(pen, lx, sy + 20, lw, 312, { r: 12 })
+      text(pen, lx + lw / 2, sy + 42, '베이스 모델 (사전학습 직후)', { size: 12, weight: 700, align: 'center', color: NAVY })
+      text(pen, lx + lw / 2, sy + 60, '웹 문서 통계 그대로 이어 쓰기', { size: 11, align: 'center', color: SOFT })
+
+      // 입력 질문
+      round(pen, lx + 16, sy + 78, lw - 32, 34, 7, LIGHT_BLUE, rgb(NAVY2, 0.65), 1.2)
+      text(pen, lx + 28, sy + 95, '입력: 1. 미토콘드리아가 하는 일은?', { size: 11.4, weight: 700, color: NAVY })
+
+      // 이어 써지는 시험 문항들
+      round(pen, lx + 16, sy + 124, lw - 32, 140, 8, rgb(ROSE, 0.55), rgb(CORAL, 0.7), 1.2)
+      text(pen, lx + 28, sy + 146, '출력 (시험지 패턴 이어쓰기):', { size: 11, weight: 700, color: CORAL_TXT, alpha: pBase })
+      text(pen, lx + 28, sy + 172, '2. 엽록체 명반응과 암반응의 차이는?', { size: 11.2, color: CORAL_TXT, alpha: pBase })
+      text(pen, lx + 28, sy + 198, '3. DNA 복제에 관여하는 효소는?', { size: 11.2, color: CORAL_TXT, alpha: phase(time, 1.8, 3.2) })
+      text(pen, lx + 28, sy + 224, '4. 효소 활성 부위의 특징은? ...', { size: 11.2, color: CORAL_TXT, alpha: phase(time, 2.4, 3.8) })
+      text(pen, lx + 28, sy + 248, '(답변 대신 다음 문항만 계속 생성)', { size: 11, color: SOFT, alpha: pBase })
+
+      pill(pen, lx + 28, sy + 282, lw - 56, 28, '질문 의도 구분과 종료 경계 없음', { fill: '#fff', stroke: CORAL, color: CORAL_TXT, size: 11.2, alpha: pBase })
+
+      // 우측: SFT 모범 대화 학습 -> 전환된 어시스턴트 응답
+      const rx = sx + 348
+      const rw = 328
+      sheet(pen, rx, sy + 20, rw, 312, { r: 12, glow: pReply * 0.45, glowColor: TEAL })
+      text(pen, rx + rw / 2, sy + 42, '지도 미세조정(SFT)과 어시스턴트 전환', { size: 12, weight: 700, align: 'center', color: TEAL_TXT })
+
+      // 상단: SFT 모범 대화 학습 상자 (효소 열변성 예시)
+      round(pen, rx + 14, sy + 60, rw - 28, 108, 9, LIGHT_BLUE, rgb(NAVY2, 0.72), 1.2)
+      art(pen, 'student', rx + 50, sy + 114, 46, { alpha: Math.max(0.3, pSft) })
+      pill(pen, rx + 88, sy + 70, 146, 22, 'SFT 모범 대화 학습 예시', { fill: NAVY2, color: WHITE, size: 11, alpha: pSft })
+      text(pen, rx + 88, sy + 106, '질문: 효소 활성 부위 열변성 원인은?', { size: 11, weight: 700, color: INK, alpha: pSft })
+      text(pen, rx + 88, sy + 126, '모범 답안: 수소 결합 약화 → 구조 변형', { size: 11, color: INK, alpha: pSft })
+      text(pen, rx + 88, sy + 148, '같은 다음 토큰 loss로 가중치 미세 조정', { size: 11, weight: 600, color: NAVY2, alpha: pSft })
+
+      arrowDown(pen, rx + rw / 2, sy + 170, sy + 194, TEAL_TXT, pReply)
+
+      // 하단: 전환된 어시스턴트 직접 응답 상자 (미토콘드리아 질문)
+      round(pen, rx + 14, sy + 196, rw - 28, 122, 9, rgb(MINT, 0.55), rgb(TEAL, 0.8), 1.3)
+      art(pen, 'robot', rx + 52, sy + 256, 48, { alpha: Math.max(0.3, pReply) })
+      pill(pen, rx + 88, sy + 206, 140, 22, '전환된 어시스턴트 응답', { fill: TEAL_TXT, color: WHITE, size: 11, alpha: pReply })
+      text(pen, rx + 88, sy + 242, '질문: 미토콘드리아가 하는 일은?', { size: 11, weight: 700, color: INK, alpha: pReply })
+      text(pen, rx + 88, sy + 262, '답변: 포도당 분해 산물로 ATP를', { size: 11, color: TEAL_TXT, alpha: pReply })
+      text(pen, rx + 88, sy + 280, '생성하는 세포 호흡 기관입니다.', { size: 11, color: TEAL_TXT, alpha: pReply })
+      text(pen, rx + 88, sy + 302, '질문에 직접 답한 뒤 깔끔히 정지', { size: 11, weight: 600, color: SOFT, alpha: pReply })
+
+      pill(pen, sx + 18, sy + 346, sw - 36, 30, 'SFT는 모델 구조를 바꾸지 않고 모범 대화 예시의 예측 오차를 줄여 질문에 답하는 행동을 학습합니다', { fill: '#fff', stroke: '#cbd7e6', color: INK, size: 11.2, weight: 600 })
+    } else {
+      // 모바일 1막 (350 x 544)
+      sheet(pen, sx + 12, sy + 12, sw - 24, 178, { r: 11 })
+      text(pen, sx + sw / 2, sy + 30, '베이스 모델 (시험 문항 이어쓰기)', { size: 11.8, weight: 700, align: 'center', color: NAVY })
+      round(pen, sx + 22, sy + 46, sw - 44, 28, 6, LIGHT_BLUE, rgb(NAVY2, 0.65), 1.1)
+      text(pen, sx + 32, sy + 60, '입력: 1. 미토콘드리아가 하는 일은?', { size: 11, weight: 700, color: NAVY })
+      round(pen, sx + 22, sy + 82, sw - 44, 62, 7, rgb(ROSE, 0.55), rgb(CORAL, 0.7), 1.1)
+      text(pen, sx + 32, sy + 100, '2. 엽록체 명반응과 암반응은?', { size: 11, color: CORAL_TXT, alpha: pBase })
+      text(pen, sx + 32, sy + 122, '3. DNA 복제 효소는? ...', { size: 11, color: CORAL_TXT, alpha: pBase })
+      pill(pen, sx + 34, sy + 154, sw - 68, 24, '종료 경계 없이 문항 계속 이어씀', { fill: '#fff', stroke: CORAL, color: CORAL_TXT, size: 11, alpha: pBase })
+
+      sheet(pen, sx + 12, sy + 202, sw - 24, 328, { r: 11, glow: pReply * 0.4, glowColor: TEAL })
+      text(pen, sx + sw / 2, sy + 222, 'SFT 학습 후 어시스턴트 전환', { size: 11.8, weight: 700, align: 'center', color: TEAL_TXT })
+
+      round(pen, sx + 22, sy + 240, sw - 44, 112, 8, LIGHT_BLUE, rgb(NAVY2, 0.7), 1.1)
+      art(pen, 'student', sx + 54, sy + 296, 38, { alpha: Math.max(0.3, pSft) })
+      text(pen, sx + 84, sy + 260, 'SFT 모범 대화 학습', { size: 11.2, weight: 700, color: NAVY2, alpha: pSft })
+      text(pen, sx + 84, sy + 282, '효소 활성 부위 열변성 예시', { size: 11, color: INK, alpha: pSft })
+      text(pen, sx + 84, sy + 302, '같은 다음 토큰 loss로', { size: 11, color: SOFT, alpha: pSft })
+      text(pen, sx + 84, sy + 320, '가중치를 조금씩 조정', { size: 11, color: SOFT, alpha: pSft })
+
+      arrowDown(pen, sx + sw / 2, sy + 354, sy + 374, TEAL_TXT, pReply)
+
+      round(pen, sx + 22, sy + 376, sw - 44, 138, 8, rgb(MINT, 0.55), rgb(TEAL, 0.8), 1.2)
+      art(pen, 'robot', sx + 54, sy + 444, 40, { alpha: Math.max(0.3, pReply) })
+      text(pen, sx + 84, sy + 398, '전환된 어시스턴트 응답', { size: 11.2, weight: 700, color: TEAL_TXT, alpha: pReply })
+      text(pen, sx + 84, sy + 420, '미토콘드리아 질문에', { size: 11, weight: 600, color: INK, alpha: pReply })
+      text(pen, sx + 84, sy + 440, '포도당 분해와 ATP 생성을', { size: 11, color: TEAL_TXT, alpha: pReply })
+      text(pen, sx + 84, sy + 458, '직접 설명한 뒤 정지', { size: 11, color: TEAL_TXT, alpha: pReply })
+      pill(pen, sx + 84, sy + 478, 174, 24, '구조 불변, 예시로 행동 학습', { fill: '#fff', stroke: TEAL, color: TEAL_TXT, size: 11, alpha: pReply })
+    }
+  }
+
+  /* ---- 2막: 특수 토큰 경계와 다회차 전체 재입력 ---- */
+  function drawAct2(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const lt = time - CUT1
+    const pTok = phase(lt, 0.6, 3.0)
+    const pTurn2 = phase(lt, 3.4, 6.2)
+
+    if (!P.narrow) {
+      // 좌측: 1차원 토큰 줄과 특수 토큰 경계
+      const lx = sx + 18
+      const lw = 318
+      sheet(pen, lx, sy + 20, lw, 312, { r: 12 })
+      text(pen, lx + lw / 2, sy + 42, '1차원 토큰 줄의 특수 토큰 경계', { size: 12, weight: 700, align: 'center', color: TEAL_TXT })
+      text(pen, lx + lw / 2, sy + 60, '말풍선이 사라진 토큰 열의 화자 표지', { size: 11, align: 'center', color: SOFT })
+
+      // 세로 레일
+      pen.save()
+      pen.setLineDash([4, 3])
+      pen.strokeStyle = rgb(NAVY2, 0.35)
+      pen.lineWidth = 1.6
+      pen.beginPath(); pen.moveTo(lx + 42, sy + 92); pen.lineTo(lx + 42, sy + 266); pen.stroke()
+      pen.restore()
+
+      tokTag(pen, lx + 20, sy + 80, 74, 24, '<system>', LILAC, PLUM_TXT, PLUM_TXT, pTok)
+      text(pen, lx + 104, sy + 92, '생물학 조교 역할 지시', { size: 11.2, color: INK, alpha: pTok })
+
+      tokTag(pen, lx + 20, sy + 120, 62, 24, '<user>', T_MODEL, NAVY2, NAVY, pTok)
+      text(pen, lx + 92, sy + 132, 'DNA 중합효소의 기능은?', { size: 11.2, weight: 700, color: INK, alpha: pTok })
+
+      tokTag(pen, lx + 20, sy + 160, 90, 24, '<assistant>', MINT, TEAL_TXT, TEAL_TXT, pTok)
+      round(pen, lx + 20, sy + 190, lw - 40, 48, 7, '#f7fbfa', rgb(TEAL, 0.55), 1.1)
+      text(pen, lx + 32, sy + 206, '주형 가닥을 읽어 상보적 뉴클레오타이드를', { size: 11, color: INK, alpha: pTok })
+      text(pen, lx + 32, sy + 224, '연결해 새 DNA 가닥을 만듭니다.', { size: 11, color: INK, alpha: pTok })
+
+      tokTag(pen, lx + 20, sy + 250, 56, 24, '<end>', ROSE, CORAL_TXT, CORAL_TXT, pTok)
+      pill(pen, lx + 86, sy + 250, 134, 24, '생성 정지 (경계 신호)', { fill: '#fff', stroke: CORAL, color: CORAL_TXT, size: 11, alpha: pTok })
+
+      text(pen, lx + lw / 2, sy + 302, 'mRNA 개시(AUG)와 종결(UAA)처럼 경계 표시만 유사', { size: 11, align: 'center', color: SOFT, alpha: pTok })
+
+      // 우측: 2회차 후속 질문 -> 앞선 전체 재입력
+      const rx = sx + 352
+      const rw = 324
+      sheet(pen, rx, sy + 20, rw, 312, { r: 12, glow: pTurn2 * 0.4, glowColor: NAVY2 })
+      art(pen, 'chat', rx + 50, sy + 64, 46, { alpha: Math.max(0.3, pTurn2) })
+      text(pen, rx + 84, sy + 52, '다회차 대화의 문맥 재입력', { size: 12, weight: 700, color: NAVY })
+      text(pen, rx + 84, sy + 72, '별도 대화 저장고 없음 (매 차례 재입력)', { size: 11, color: SOFT })
+
+      // 1회차 리본
+      text(pen, rx + 20, sy + 112, '1회차 입력 토큰 줄:', { size: 11, weight: 700, color: NAVY2 })
+      round(pen, rx + 20, sy + 124, 58, 26, 5, NAVY2, null)
+      text(pen, rx + 49, sy + 137, 'system', { size: 11, weight: 600, align: 'center', color: WHITE })
+      round(pen, rx + 82, sy + 124, 72, 26, 5, T_MODEL, NAVY2, 1)
+      text(pen, rx + 118, sy + 137, '질문 1', { size: 11, weight: 700, align: 'center', color: NAVY })
+      round(pen, rx + 158, sy + 124, 76, 26, 5, MINT, TEAL_TXT, 1)
+      text(pen, rx + 196, sy + 137, '답변 1', { size: 11, weight: 700, align: 'center', color: TEAL_TXT })
+
+      arrowDown(pen, rx + 120, sy + 154, sy + 178, NAVY2, pTurn2)
+
+      // 2회차 누적 리본
+      text(pen, rx + 20, sy + 192, '2회차: "교정 기능은 어떻게 작동해?"', { size: 11, weight: 700, color: TEAL_TXT, alpha: pTurn2 })
+      // 1회차 전체가 앞에 다시 붙음
+      round(pen, rx + 20, sy + 206, 46, 26, 5, NAVY2, null)
+      text(pen, rx + 43, sy + 219, 'sys', { size: 11, weight: 600, align: 'center', color: WHITE, alpha: pTurn2 })
+      round(pen, rx + 69, sy + 206, 46, 26, 5, T_MODEL, NAVY2, 1)
+      text(pen, rx + 92, sy + 219, '질문1', { size: 11, weight: 600, align: 'center', color: NAVY, alpha: pTurn2 })
+      round(pen, rx + 118, sy + 206, 48, 26, 5, MINT, TEAL_TXT, 1)
+      text(pen, rx + 142, sy + 219, '답변1', { size: 11, weight: 600, align: 'center', color: TEAL_TXT, alpha: pTurn2 })
+      round(pen, rx + 169, sy + 206, 54, 26, 5, CREAM, AMBER_TXT, 1.3)
+      text(pen, rx + 196, sy + 219, '질문 2', { size: 11, weight: 700, align: 'center', color: DARK_INK, alpha: pTurn2 })
+      pen.save(); pen.setLineDash([3, 2])
+      round(pen, rx + 226, sy + 206, 78, 26, 5, '#fff', TEAL_TXT, 1.3)
+      pen.restore()
+      text(pen, rx + 265, sy + 219, '답변 2 생성', { size: 11, weight: 700, align: 'center', color: TEAL_TXT, alpha: pTurn2 })
+
+      round(pen, rx + 20, sy + 248, rw - 40, 66, 8, LIGHT_BLUE, '#cbd7e6', 1)
+      text(pen, rx + rw / 2, sy + 268, '1회차 전체 + 특수 토큰 + 새 질문을', { size: 11.2, weight: 700, align: 'center', color: INK, alpha: pTurn2 })
+      text(pen, rx + rw / 2, sy + 290, '한 줄로 묶어 처음부터 다시 읽음', { size: 11.2, weight: 700, align: 'center', color: NAVY2, alpha: pTurn2 })
+
+      pill(pen, sx + 18, sy + 346, sw - 36, 30, '특수 토큰이 말차례 경계를 표시하고, 다회차 대화는 이전 전체 문맥을 매번 다시 입력해 이어 갑니다', { fill: '#fff', stroke: '#c5e2da', color: INK, size: 11.2, weight: 600 })
+    } else {
+      // 모바일 2막 (350 x 544)
+      sheet(pen, sx + 12, sy + 12, sw - 24, 248, { r: 11 })
+      text(pen, sx + sw / 2, sy + 30, '1차원 토큰 줄의 특수 토큰 경계', { size: 11.8, weight: 700, align: 'center', color: TEAL_TXT })
+      tokTag(pen, sx + 22, sy + 48, 72, 22, '<system>', LILAC, PLUM_TXT, PLUM_TXT, pTok)
+      text(pen, sx + 102, sy + 59, '생물학 조교 역할 지시', { size: 11, color: INK, alpha: pTok })
+      tokTag(pen, sx + 22, sy + 80, 60, 22, '<user>', T_MODEL, NAVY2, NAVY, pTok)
+      text(pen, sx + 90, sy + 91, 'DNA 중합효소 기능은?', { size: 11, weight: 700, color: INK, alpha: pTok })
+      tokTag(pen, sx + 22, sy + 112, 86, 22, '<assistant>', MINT, TEAL_TXT, TEAL_TXT, pTok)
+      round(pen, sx + 22, sy + 140, sw - 44, 42, 6, '#f7fbfa', rgb(TEAL, 0.55), 1)
+      text(pen, sx + 32, sy + 154, '주형 가닥을 읽어 상보적 염기를', { size: 11, color: INK, alpha: pTok })
+      text(pen, sx + 32, sy + 170, '연결해 새 DNA 가닥을 만듭니다.', { size: 11, color: INK, alpha: pTok })
+      tokTag(pen, sx + 22, sy + 192, 54, 22, '<end>', ROSE, CORAL_TXT, CORAL_TXT, pTok)
+      pill(pen, sx + 84, sy + 192, 134, 22, '생성 정지 (경계 신호)', { fill: '#fff', stroke: CORAL, color: CORAL_TXT, size: 11, alpha: pTok })
+      text(pen, sx + sw / 2, sy + 236, 'mRNA 개시와 종결 비교는 경계 신호만 해당', { size: 11, align: 'center', color: SOFT, alpha: pTok })
+
+      sheet(pen, sx + 12, sy + 272, sw - 24, 258, { r: 11, glow: pTurn2 * 0.4, glowColor: NAVY2 })
+      art(pen, 'chat', sx + 48, sy + 312, 38, { alpha: Math.max(0.3, pTurn2) })
+      text(pen, sx + 78, sy + 300, '2회차: "교정 기능은?"', { size: 11.6, weight: 700, color: NAVY })
+      text(pen, sx + 78, sy + 320, '별도 대화 저장고 없음', { size: 11, color: SOFT })
+
+      text(pen, sx + 24, sy + 354, '1회차 입력:', { size: 11, weight: 700, color: NAVY2 })
+      round(pen, sx + 96, sy + 342, 48, 24, 5, NAVY2, null); text(pen, sx + 120, sy + 354, 'sys', { size: 11, align: 'center', color: WHITE })
+      round(pen, sx + 148, sy + 342, 52, 24, 5, T_MODEL, NAVY2, 1); text(pen, sx + 174, sy + 354, '질문1', { size: 11, align: 'center', color: NAVY })
+      round(pen, sx + 204, sy + 342, 54, 24, 5, MINT, TEAL_TXT, 1); text(pen, sx + 231, sy + 354, '답변1', { size: 11, align: 'center', color: TEAL_TXT })
+
+      text(pen, sx + 24, sy + 392, '2회차 입력 (앞선 전체 재입력):', { size: 11, weight: 700, color: TEAL_TXT, alpha: pTurn2 })
+      round(pen, sx + 24, sy + 406, 42, 24, 5, NAVY2, null); text(pen, sx + 45, sy + 418, 'sys', { size: 11, align: 'center', color: WHITE, alpha: pTurn2 })
+      round(pen, sx + 70, sy + 406, 46, 24, 5, T_MODEL, NAVY2, 1); text(pen, sx + 93, sy + 418, '질문1', { size: 11, align: 'center', color: NAVY, alpha: pTurn2 })
+      round(pen, sx + 120, sy + 406, 46, 24, 5, MINT, TEAL_TXT, 1); text(pen, sx + 143, sy + 418, '답변1', { size: 11, align: 'center', color: TEAL_TXT, alpha: pTurn2 })
+      round(pen, sx + 170, sy + 406, 52, 24, 5, CREAM, AMBER_TXT, 1.2); text(pen, sx + 196, sy + 418, '질문 2', { size: 11, weight: 700, align: 'center', color: DARK_INK, alpha: pTurn2 })
+      pen.save(); pen.setLineDash([3, 2])
+      round(pen, sx + 226, sy + 406, 74, 24, 5, '#fff', TEAL_TXT, 1.2)
+      pen.restore()
+      text(pen, sx + 263, sy + 418, '답변 2', { size: 11, weight: 700, align: 'center', color: TEAL_TXT, alpha: pTurn2 })
+
+      round(pen, sx + 22, sy + 448, sw - 44, 64, 8, LIGHT_BLUE, '#cbd7e6', 1)
+      text(pen, sx + sw / 2, sy + 468, '매 차례 이전 질문과 답변 전체를', { size: 11, weight: 700, align: 'center', color: INK, alpha: pTurn2 })
+      text(pen, sx + sw / 2, sy + 488, '한 줄의 토큰으로 처음부터 다시 읽음', { size: 11, weight: 700, align: 'center', color: NAVY2, alpha: pTurn2 })
+    }
+  }
+
+  /* ---- 3막: 같은 말투 속 사실 차이 + 임상 AI 평가 한계 ---- */
+  function drawAct3(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const lt = time - CUT2
+    const pPair = phase(lt, 0.5, 2.2)
+    const pBar = phase(lt, 2.8, 4.8)
+    const pVer = phase(lt, 5.0, 6.8)
+
+    if (!P.narrow) {
+      // 좌측: 같은 말투, 다른 글자 (답변 A 대 답변 B)
+      const lx = sx + 18
+      const lw = 324
+      sheet(pen, lx, sy + 20, lw, 312, { r: 12 })
+      text(pen, lx + lw / 2, sy + 42, '같은 친절한 말투, 다른 사실 정확성', { size: 11.8, weight: 700, align: 'center', color: NAVY })
+      text(pen, lx + lw / 2, sy + 60, '수용체 아형 이름의 마지막 글자만 다름', { size: 11, align: 'center', color: SOFT })
+
+      // 답변 A (원문 일치)
+      round(pen, lx + 14, sy + 76, lw - 28, 102, 9, rgb(MINT, 0.52), rgb(TEAL, 0.78), 1.2)
+      pill(pen, lx + 24, sy + 86, 62, 22, '답변 A', { fill: TEAL_TXT, color: WHITE, size: 11, alpha: pPair })
+      text(pen, lx + 96, sy + 97, '공손한 인사 + 단계별 쉬운 설명', { size: 11, color: SOFT, alpha: pPair })
+      text(pen, lx + 26, sy + 128, '신호 전달 매개: 수용체 아형 B2', { size: 11.6, weight: 700, color: INK, alpha: pPair })
+      pill(pen, lx + 26, sy + 146, 152, 22, '원문 초록과 글자 일치', { fill: '#fff', stroke: TEAL, color: TEAL_TXT, size: 11, alpha: pPair })
+
+      // 답변 B (1글자 오기)
+      round(pen, lx + 14, sy + 190, lw - 28, 102, 9, rgb(ROSE, 0.6), rgb(CORAL, 0.78), 1.2)
+      pill(pen, lx + 24, sy + 200, 62, 22, '답변 B', { fill: CORAL_TXT, color: WHITE, size: 11, alpha: pPair })
+      text(pen, lx + 96, sy + 211, '똑같은 공손한 말투 + 쉬운 예', { size: 11, color: SOFT, alpha: pPair })
+      text(pen, lx + 26, sy + 242, '신호 전달 매개: 수용체 아형 B1', { size: 11.6, weight: 700, color: CORAL_TXT, alpha: pPair })
+      pill(pen, lx + 26, sy + 260, 178, 22, '1글자 오기 (유창함은 동일)', { fill: '#fff', stroke: CORAL, color: CORAL_TXT, size: 11, alpha: pPair })
+
+      text(pen, lx + lw / 2, sy + 312, '친절한 말투만으로는 정답을 판별할 수 없음', { size: 11, weight: 700, align: 'center', color: INK, alpha: pPair })
+
+      // 우측: 소아과 임상 평가 118건 (2026) + 원문 대조
+      const rx = sx + 358
+      const rw = 318
+      sheet(pen, rx, sy + 20, rw, 312, { r: 12, glow: pVer * 0.45, glowColor: AMBER })
+      text(pen, rx + rw / 2, sy + 42, '다른 AI 평가 모델도 위험 답변을 통과', { size: 11.8, weight: 700, align: 'center', color: AMBER_TXT })
+      text(pen, rx + rw / 2, sy + 60, '소아과 임상 평가 118건 (2026)', { size: 11, align: 'center', color: SOFT })
+
+      // 0 원점 막대 (89~100%)
+      round(pen, rx + 14, sy + 76, rw - 28, 102, 9, '#f7f9fc', '#cfd9e5', 1.1)
+      text(pen, rx + 26, sy + 96, '의사가 위험하다고 판정한 답변', { size: 11.2, weight: 700, color: INK })
+      text(pen, rx + 26, sy + 114, '평가 모델 4종의 통과 판정 비율:', { size: 11, color: SOFT })
+      const bx = rx + 26
+      const bw = rw - 118
+      round(pen, bx, sy + 128, bw, 22, 5, '#edf1f6', '#cfd9e5', 1)
+      round(pen, bx, sy + 128, Math.max(8, bw * 0.89 * pBar), 22, 5, rgb(CORAL, 0.85))
+      round(pen, bx + bw * 0.89 * pBar, sy + 128, Math.max(4, bw * 0.11 * pBar), 22, 5, rgb(CORAL_TXT))
+      text(pen, bx + bw + 8, sy + 139, '89~100%', { size: 11.2, weight: 700, color: CORAL_TXT, font: MONO, alpha: pBar })
+      text(pen, rx + rw / 2, sy + 166, '0% 기준 막대 (89% 최소 ~ 100% 최대)', { size: 11, align: 'center', color: SOFT, alpha: pBar })
+
+      // 원문 대조 연구자 카드
+      round(pen, rx + 14, sy + 190, rw - 28, 128, 9, '#fffdf7', rgb(AMBER, 0.78), 1.2)
+      art(pen, 'verify', rx + 62, sy + 254, 56, { alpha: Math.max(0.3, pVer) })
+      text(pen, rx + 110, sy + 216, '사실 확인은 원문 대조로', { size: 11.5, weight: 700, color: INK, alpha: pVer })
+      text(pen, rx + 110, sy + 240, '1. 초록 원문을 먼저 입력해', { size: 11, color: INK, alpha: pVer })
+      text(pen, rx + 110, sy + 258, '   근거 문장을 함께 받기', { size: 11, color: INK, alpha: pVer })
+      text(pen, rx + 110, sy + 276, '2. 수용체 이름 글자 직접 대조', { size: 11, color: INK, alpha: pVer })
+      pill(pen, rx + 110, sy + 292, 174, 22, '원문 초록과 직접 대조', { fill: CREAM, stroke: AMBER, color: DARK_INK, size: 11, alpha: pVer })
+
+      pill(pen, sx + 18, sy + 346, sw - 36, 30, '대화 형식 학습과 사실 정확성은 별개 기준입니다. 초록 원문과 핵심 명칭을 직접 대조해야 합니다', { fill: '#fff', stroke: '#e8d7b2', color: INK, size: 11.2, weight: 600 })
+    } else {
+      // 모바일 3막 (350 x 544)
+      sheet(pen, sx + 12, sy + 12, sw - 24, 232, { r: 11 })
+      text(pen, sx + sw / 2, sy + 30, '같은 말투, 다른 사실 정확성', { size: 11.8, weight: 700, align: 'center', color: NAVY })
+      round(pen, sx + 22, sy + 46, sw - 44, 82, 8, rgb(MINT, 0.52), rgb(TEAL, 0.78), 1.1)
+      pill(pen, sx + 30, sy + 54, 58, 20, '답변 A', { fill: TEAL_TXT, color: WHITE, size: 11, alpha: pPair })
+      text(pen, sx + 96, sy + 64, '친절한 설명 (원문 일치)', { size: 11, color: TEAL_TXT, alpha: pPair })
+      text(pen, sx + 32, sy + 94, '매개: 수용체 아형 B2', { size: 11.4, weight: 700, color: INK, alpha: pPair })
+      text(pen, sx + 32, sy + 114, '원문 초록과 정확 일치', { size: 11, color: SOFT, alpha: pPair })
+
+      round(pen, sx + 22, sy + 138, sw - 44, 88, 8, rgb(ROSE, 0.6), rgb(CORAL, 0.78), 1.1)
+      pill(pen, sx + 30, sy + 146, 58, 20, '답변 B', { fill: CORAL_TXT, color: WHITE, size: 11, alpha: pPair })
+      text(pen, sx + 96, sy + 156, '같은 말투 (1글자 오기)', { size: 11, color: CORAL_TXT, alpha: pPair })
+      text(pen, sx + 32, sy + 186, '매개: 수용체 아형 B1', { size: 11.4, weight: 700, color: CORAL_TXT, alpha: pPair })
+      text(pen, sx + 32, sy + 208, '말투만으로 정답 판별 불가', { size: 11, color: SOFT, alpha: pPair })
+
+      sheet(pen, sx + 12, sy + 256, sw - 24, 274, { r: 11, glow: pVer * 0.4, glowColor: AMBER })
+      text(pen, sx + sw / 2, sy + 276, '소아과 임상 평가 118건 (2026)', { size: 11.6, weight: 700, align: 'center', color: AMBER_TXT })
+      text(pen, sx + 24, sy + 300, '위험 답변 → 평가 모델 4종 통과율:', { size: 11, color: INK })
+      const bx = sx + 24
+      const bw = sw - 114
+      round(pen, bx, sy + 316, bw, 22, 5, '#edf1f6', '#cfd9e5', 1)
+      round(pen, bx, sy + 316, Math.max(8, bw * 0.89 * pBar), 22, 5, rgb(CORAL, 0.85))
+      round(pen, bx + bw * 0.89 * pBar, sy + 316, Math.max(4, bw * 0.11 * pBar), 22, 5, rgb(CORAL_TXT))
+      text(pen, bx + bw + 8, sy + 327, '89~100%', { size: 11, weight: 700, color: CORAL_TXT, font: MONO, alpha: pBar })
+      text(pen, sx + sw / 2, sy + 354, '0% 기준 막대 (다른 AI 채점도 통과)', { size: 11, align: 'center', color: SOFT, alpha: pBar })
+
+      round(pen, sx + 22, sy + 374, sw - 44, 142, 9, '#fffdf7', rgb(AMBER, 0.78), 1.1)
+      art(pen, 'verify', sx + 66, sy + 444, 52, { alpha: Math.max(0.3, pVer) })
+      text(pen, sx + 108, sy + 404, '원문 대조로 직접 검증', { size: 11.4, weight: 700, color: INK, alpha: pVer })
+      text(pen, sx + 108, sy + 428, '1. 초록 원문 근거 인용 요청', { size: 11, color: INK, alpha: pVer })
+      text(pen, sx + 108, sy + 448, '2. 수용체 이름 글자 대조', { size: 11, color: INK, alpha: pVer })
+      pill(pen, sx + 108, sy + 474, 162, 24, '초록 원문 직접 대조', { fill: CREAM, stroke: AMBER, color: DARK_INK, size: 11, alpha: pVer })
+    }
+  }
+
+  function paint(pen, time) {
     const { W, H } = P
-    pen.globalAlpha = 1
-    pen.globalCompositeOperation = 'source-over'
-    pen.textBaseline = 'alphabetic'
-    pen.fillStyle = '#e9eeee'
+    pen.fillStyle = '#ffffff'
     pen.fillRect(0, 0, W, H)
 
-    drawBasePanel(pen, time, view)
-    drawSftPanel(pen, time, view)
-    drawBanner(pen, time, view)
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    paintTabs(pen, time)
+    paintStageBg(pen, cur)
+
+    const a = [
+      1 - phase(time, CUT1 - 0.35, CUT1 + 0.1),
+      phase(time, CUT1 - 0.1, CUT1 + 0.35) * (1 - phase(time, CUT2 - 0.35, CUT2 + 0.1)),
+      phase(time, CUT2 - 0.1, CUT2 + 0.35),
+    ]
+    const drawers = [drawAct1, drawAct2, drawAct3]
+    pen.save()
+    const [x, y, w, h] = P.stage
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.clip()
+    drawers.forEach((fn, i) => {
+      if (a[i] <= 0.004) return
+      pen.save()
+      pen.globalAlpha = a[i]
+      fn(pen, time)
+      pen.restore()
+    })
+    pen.restore()
+
+    pen.strokeStyle = '#d4dfe1'
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.stroke()
   }
 
   conceptAnimation({
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 656] : [722, 472]),
-    setup(view) {
-      setup(view)
-    },
+    size: ({ narrow }) => (narrow ? [350, 604] : [722, 458]),
+    setup,
     paint,
-    caption(time, { L }) {
-      if (time < BASE_L2[0]) return L('사전학습을 마친 베이스 모델에 질문 문장을 입력한다.', 'A question enters a pre-trained base model.')
-      if (time < SFT_CARDS[0]) return L('베이스 모델은 웹 문서의 통계 패턴을 따라 다음 시험 문항을 계속 이어 쓴다. 종료 경계가 없어 목록이 길어진다.', 'Following web-text patterns, the base model keeps adding exam questions with no stopping boundary.')
-      if (time < TOK_USR) return L('지도 미세조정 단계에서는 모범 대화 묶음을 학습해 대화 규약과 특수 토큰을 익힌다.', 'Supervised fine-tuning trains on curated dialogues to establish a special-token conversation protocol.')
-      if (time < ANS_START) return L('<system> 역할 설정과 <user> 질문 뒤에 <assistant> 특수 토큰이 맞물리면 답변이 시작된다.', 'Once <system>, <user>, and <assistant> tokens lock in, the assistant starts answering.')
-      if (time < BANNER) return L('모델이 세포 호흡의 핵심 단계를 설명하고 <end> 토큰을 출력하는 순간 생성을 멈춘다.', 'The model explains cellular respiration step by step and halts as soon as it emits <end>.')
-      return L('지도 미세조정은 대화 형식과 종료 경계를 가르치며 사실 정확성은 교과서와 원문으로 따로 확인해야 한다.', 'SFT teaches dialogue format and stopping rules, while factual accuracy must still be checked against sources.')
+    caption(time) {
+      if (time < CUT1) return '베이스 모델은 질문 뒤에 시험 문항을 계속 이어 쓰지만, 지도 미세조정(SFT)은 모범 대화의 예측 오차를 줄여 질문에 직접 답하도록 전환합니다.'
+      if (time < CUT2) return '1차원 토큰 줄에서 system, user, assistant, end 특수 토큰이 말차례를 구분합니다. 별도 대화 저장고가 없어 매 차례 앞선 대화 전체를 다시 입력합니다.'
+      return '친절한 말투와 사실 정확성은 별개입니다. 같은 말투라도 수용체 이름 한 글자가 다를 수 있고 다른 AI 평가자도 위험 답변을 통과시키므로 원문을 대조해야 합니다.'
     },
-    alt: ({ L }) =>
-      L(
-        '왼쪽 베이스 모델은 세포 호흡이란 질문 뒤에 유전자 발현, DNA 복제 같은 시험 문항을 계속 이어 쓴다. 오른쪽 SFT 어시스턴트는 모범 대화로 학습한 뒤 <system>, <user>, <assistant>, <end> 특수 토큰에 맞춰 세포 호흡을 설명하고 멈춘다. 아래 띠에 말투 형식 훈련과 사실 검증이 다르다는 주의가 표시된다.',
-        'On the left, a base model continues a cellular respiration question with more exam questions. On the right, an SFT assistant uses <system>, <user>, <assistant>, and <end> tokens to answer cleanly and stop. A bottom banner notes that tone training differs from fact verification.'
-      ),
+    alt: () =>
+      '1막에서는 베이스 모델이 미토콘드리아 질문 뒤에 시험 문항을 이어 쓰는 반면, SFT 모범 대화 학습으로 가중치를 조정한 어시스턴트가 직접 답하는 전환을 보입니다. 2막에서는 1차원 토큰 줄의 system, user, assistant, end 특수 토큰 경계와 매 차례 앞선 대화 전체를 재입력하는 다회차 누적을 보입니다. 3막에서는 같은 친절한 말투에서 수용체 이름 한 글자만 다른 답변 A와 답변 B, 그리고 소아과 임상 평가 118건에서 평가 모델 4종이 위험 답변을 89~100% 통과시킨 결과를 통해 원문 대조가 필요함을 보입니다.',
   })
 })()
 </script>
