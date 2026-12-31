@@ -37,7 +37,7 @@
 
 그렇다면 실험실에 자동화 장비를 들여 세포 실험을 대량으로 빠르게 돌리면 생물학에도 0.1초짜리 RLVR 채점기를 붙일 수 있을까요? 자동화 장비를 이용하면 더 많은 세포 실험을 수행하고 측정값을 빠르게 얻을 수 있습니다 ([Tejada-Lapuerta et al. 2025](https://doi.org/10.1038/s41588-025-02124-2)). 이제 약물 처리군과 대조군을 구별하는 분류 프로그램이 모든 표본을 정확히 맞혀 만점을 받았다고 가정해 보겠습니다. 그런데 실험 기록을 확인해 보니 약물 처리군은 월요일에, 대조군은 화요일에만 측정했습니다 ([탐색적 데이터 분석과 배치 효과](https://chaek.org/books/basic-stats-omics-labs/chapters/chapter4)). 프로그램이 약물 반응 대신 월요일과 화요일이라는 측정 날짜의 흔적만 찾아내도 표본 분류 점수는 100% 만점이 됩니다 (**그림15-2a**). 두 집단의 차이가 약물 때문인지 실험 날짜 때문인지 구분할 수 없습니다. 같은 방식으로 실험을 아무리 빠르게 반복하더라도 이 문제는 해결되지 않습니다. 생물학에서는 결과가 나오는 속도보다 그 결과가 무엇을 실제로 검증하는지 따지는 타당성이 더 중요합니다. 약물에 대한 반응을 알아봤을 때만 점수를 주려면 처리군과 대조군을 같은 날짜에 섞어 배치한 통제 자료가 먼저 필요합니다. 아래 애니메이션은 자동 채점 반복, 선호 점수의 괴리, 그리고 날짜 흔적으로 만점을 받는 자동화 실험의 한계를 차례로 비교합니다. 빠른 점수가 타당한 검증을 대신하지 못합니다.
 
-<iframe src="../assets/animations/ch11-rlvr-grading-loop.html?v=2" title="RLVR 자동 채점, RLHF 선호 괴리, 그리고 검증 속도와 타당성의 차이" loading="lazy" style="display:block;width:100%;height:560px;margin:1.5em 0 1em;border:0">
+<iframe src="../assets/animations/ch11-rlvr-grading-loop.html?v=3" title="RLVR 자동 채점, RLHF 선호 괴리, 그리고 검증 속도와 타당성의 차이" loading="lazy" style="display:block;width:100%;height:587px;margin:1.5em 0 1em;border:0">
 
 ![RLVR 자동 채점, RLHF 선호 괴리, 그리고 검증 속도와 타당성의 차이](../assets/animations/ch11-rlvr-grading-loop.png)
 
