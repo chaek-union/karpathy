@@ -3,47 +3,64 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DNA 가상 변이 스캔(ISM)과 세포주(K562) 대 태아 뇌 분포 이동</title>
+<title>DNA 토큰화, AlphaGenome 가상 변이 스캔(ISM), 그리고 K562 대 태아 뇌 세포 분포 이동</title>
 </head>
 <body>
-<noscript><img src="ch17-ism-celltype-shift.png" alt="DNA 조절 서열의 각 염기를 하나씩 가상 치환해 예측 발현 변화량(ISM)을 스캔하는 과정과, 백혈병 세포주 K562에서 높은 일치도를 보인 모델이 태아 뇌 신경세포 인핸서로 옮겨 가면 세포 맥락 차이로 예측 오차가 벌어지는 분포 이동 비교" style="width:100%"></noscript>
+<noscript><img src="ch17-ism-celltype-shift.png" alt="DNA 토큰화, AlphaGenome 가상 변이 스캔(ISM), 그리고 K562 대 태아 뇌 세포 분포 이동" style="width:100%"></noscript>
 <script src="player.js"></script>
+<script src="ch17-genomic-parts.js"></script>
 <script>
 /*
- * 17장. DNA 가상 변이 스캔(ISM, In Silico Mutagenesis)과 세포주(K562) 대 태아 뇌 분포 이동(Distribution Shift).
+ * 17장. DNA 토큰화와 입력 구조 -> AlphaGenome 가상 변이 스캔(ISM) -> K562 대 태아 뇌 분포 이동.
  *
- * 상단: 12bp 조절 DNA 서열(CACGTG E-box 모티프 포함)을 따라 커서가 한 염기씩 이동하며
- *       나머지 3개 염기로 가상 치환했을 때 예측 발현 변화량(모의 프로파일)을 계산한다.
- * 하단: 학습 세포주(K562)에서는 예측과 실측이 가깝게 맞물리지만, 염색질 열림과 전사 인자가 다른
- *       태아 뇌 신경세포(Fetal brain neuron) 인핸서로 옮겨 가면 오차가 벌어지는 분포 이동을 대비한다.
+ * 한 번에 한 막만 무대 전체를 쓴다.
+ * 1막: 같은 9염기 DNA(ATGCTAGGC)의 단일 염기 대 BPE 토큰화와 과제별 유불리,
+ *      그리고 Evo 2 제로샷 가능도 대 별도 지도학습, GPN-MSA 다종 정렬 입력과 소거 실험.
+ * 2막: 기준 DNA 서열(GTAAACAT)의 각 염기를 하나씩 가상 치환(4번 A -> G)하며
+ *      AlphaGenome의 발현량 및 열린 염색질 출력 변화(모의 프로파일)로 후보 우선순위를 매기는 과정.
+ * 3막: 자료가 많은 곳(K562 백혈병 세포주) 대 답을 알고 싶은 곳(태아 뇌 신경세포와 1차 조직)의
+ *      분포 이동 간극과 다음 장(같은 DNA 서열, 다른 세포 상태) 연결 질문.
+ * 코드와 그래프, 튜브, 연구자 검토 그림은 ch17-genomic-parts.js의 벡터 부품이다.
  */
 (() => {
-  const { clamp, mix, phase, flash } = motion
-  const INK = [38, 56, 58]
-  const TEAL = [45, 106, 106]
-  const MARK = [255, 205, 72]
-  const DEEP = [214, 150, 20]
-  const CORAL = [214, 106, 84]
-  const BLUE = [92, 126, 178]
-  const GREEN = [58, 142, 128]
-  const PURPLE = [150, 112, 168]
+  const { clamp, mix, phase } = motion
+  const END = 32.0
+  const CUT1 = 10.5
+  const CUT2 = 21.5
+
+  const WHITE = [255, 255, 255]
+  const INK = [34, 48, 78]
+  const DARK_INK = [15, 23, 42]
+  const SOFT = [86, 100, 128]
+  const NAVY = [34, 51, 92]
+  const NAVY2 = [60, 84, 136]
+  const LIGHT_BLUE = [242, 246, 252]
+  const TEAL = [0, 160, 135]
+  const TEAL_TXT = [12, 108, 92]
+  const MINT = [212, 239, 233]
+  const AMBER = [230, 159, 0]
+  const AMBER_TXT = [132, 76, 4]
+  const CREAM = [252, 233, 184]
+  const CORAL_TXT = [166, 46, 30]
+  const ROSE = [252, 232, 228]
+  const ACT_COL = [TEAL_TXT, NAVY2, AMBER_TXT]
+  const MONO = "ui-monospace, Menlo, Consolas, 'Apple SD Gothic Neo', monospace"
+
+  // 표준 DNA 염기 색 (염기 막대에만 칠하고 염기 글자는 흰 바탕 위 DARK_INK 17.85:1)
   const BASE_COL = {
     A: [58, 142, 128],
     C: [92, 126, 178],
     G: [214, 150, 20],
     T: [214, 106, 84],
   }
-  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`
 
-  // 12-nt regulatory motif containing E-box (C A C G T G) at indices 3..8
-  const SEQ = ['G', 'T', 'A', 'C', 'A', 'C', 'G', 'T', 'G', 'A', 'C', 'T']
-  // Simulated ISM relative impact magnitude (0..1) — core E-box positions 3..8 have high drop
-  const IMPACT = [0.12, 0.16, 0.22, 0.78, 0.88, 0.94, 0.92, 0.85, 0.76, 0.24, 0.15, 0.11]
-  const ALTS = { A: 'G', C: 'T', G: 'A', T: 'C' }
+  const TOK_SEQ = 'ATGCTAGGC'
+  const ISM_REF = 'GTAAACAT'
+  const ISM_ALT = { A: 'G', C: 'T', G: 'A', T: 'C' }
+  const ISM_SCORES = [0.09, 0.11, 0.18, 0.92, 0.20, 0.08, 0.12, 0.09]
 
-  // Simulated paired (pred, obs) points for K562 (tight diagonal) vs Fetal brain neuron (dispersed)
   const K562_PTS = [
-    [0.14, 0.16], [0.24, 0.21], [0.35, 0.39], [0.46, 0.43],
+    [0.14, 0.17], [0.24, 0.21], [0.35, 0.39], [0.46, 0.43],
     [0.57, 0.60], [0.68, 0.65], [0.78, 0.81], [0.87, 0.84],
   ]
   const BRAIN_PTS = [
@@ -51,304 +68,572 @@
     [0.58, 0.30], [0.70, 0.36], [0.79, 0.48], [0.86, 0.28],
   ]
 
-  const END = 28
+  const rgb = (c, a = 1) => `rgba(${c.map(Math.round).join(',')},${a})`
   let P
 
-  function setup(view) {
-    const { narrow } = view
-    const W = narrow ? 350 : 722
-    const H = narrow ? 660 : 476
-    if (!narrow) {
-      P = {
-        W, H, narrow, font: view.font,
-        topBox: [16, 14, 690, 190],
-        leftBox: [16, 214, 338, 198],
-        rightBox: [368, 214, 338, 198],
-        bar: [16, 424, 690, 40],
-      }
-    } else {
-      P = {
-        W, H, narrow, font: view.font,
-        topBox: [12, 10, 326, 206],
-        leftBox: [12, 224, 326, 178],
-        rightBox: [12, 410, 326, 188],
-        bar: [12, 606, 326, 44],
-      }
+  /* ---- 벡터 그림 캐시 ---- */
+  const paths = {}
+  let cache = {}
+  function sprite(name, w, dense) {
+    const [aw, ah, list] = GENOMIC_ART[name]
+    const px = Math.max(8, Math.ceil((w * dense) / 4) * 4)
+    const key = `${name}|${px}`
+    if (cache[key]) return cache[key]
+    paths[name] ??= list.map(([fill, line, d]) => [fill, line, new Path2D(d)])
+    const c = document.createElement('canvas')
+    c.width = px
+    c.height = Math.ceil((px * ah) / aw)
+    const p = c.getContext('2d')
+    p.scale(px / aw, px / aw)
+    p.lineWidth = 7
+    p.lineJoin = 'round'
+    for (const [fill, line, path] of paths[name]) {
+      if (fill) { p.fillStyle = fill; p.fill(path) }
+      if (line) { p.strokeStyle = line; p.stroke(path) }
     }
+    return (cache[key] = c)
+  }
+  const ratio = (name) => GENOMIC_ART[name][1] / GENOMIC_ART[name][0]
+  function art(pen, name, x, y, w, { alpha = 1 } = {}) {
+    if (alpha <= 0.004 || w <= 0.5) return
+    const h = w * ratio(name)
+    pen.save()
+    pen.globalAlpha *= alpha
+    pen.drawImage(sprite(name, w, P.dense), x - w / 2, y - h / 2, w, h)
+    pen.restore()
   }
 
-  function txt(pen, x, y, str, alpha = 1, { size = 12, weight = 400, align = 'left', color = INK } = {}) {
-    if (alpha <= 0) return
-    pen.font = `${weight} ${Math.max(11, size)}px ${P.font}`
+  /* ---- 기본 도형 ---- */
+  function text(pen, x, y, str, { size = 12, weight = 400, align = 'left', color = INK, font = P.font, alpha = 1 } = {}) {
+    if (alpha <= 0.004) return
+    pen.font = `${weight} ${Math.max(11, size)}px ${font}`
     pen.textAlign = align
-    pen.fillStyle = rgba(color, alpha)
-    pen.fillText(str, x, y)
+    pen.textBaseline = 'middle'
+    pen.fillStyle = rgb(color, alpha)
+    pen.fillText(str, x, y + 0.5)
   }
-
-  function panel(pen, [x, y, w, h], tint) {
+  function round(pen, x, y, w, h, r, fill, stroke, lw = 1, dash = null) {
     pen.save()
-    pen.shadowColor = 'rgba(28,52,56,0.15)'
-    pen.shadowBlur = 9
-    pen.shadowOffsetY = 2.5
-    pen.fillStyle = '#fff'
     pen.beginPath()
-    pen.roundRect(x, y, w, h, 11)
-    pen.fill()
+    pen.roundRect(x, y, w, h, r)
+    if (fill) { pen.fillStyle = Array.isArray(fill) ? rgb(fill) : fill; pen.fill() }
+    if (stroke) {
+      if (dash) pen.setLineDash(dash)
+      pen.strokeStyle = Array.isArray(stroke) ? rgb(stroke) : stroke
+      pen.lineWidth = lw
+      pen.stroke()
+    }
     pen.restore()
-    pen.strokeStyle = rgba(tint, 0.42)
-    pen.lineWidth = 1.2
-    pen.beginPath()
-    pen.roundRect(x, y, w, h, 11)
-    pen.stroke()
-    pen.fillStyle = rgba(tint, 0.85)
-    pen.beginPath()
-    pen.roundRect(x + 1, y + 8, 4, h - 16, 2)
-    pen.fill()
+  }
+  function sheet(pen, x, y, w, h, { r = 10, fill = '#fff', stroke = '#dce4ec', glow = 0, glowColor = NAVY2 } = {}) {
+    pen.save()
+    pen.shadowColor = glow > 0.02 ? rgb(glowColor, 0.22 * glow) : 'rgba(34,48,78,0.09)'
+    pen.shadowBlur = glow > 0.02 ? 14 : 9
+    pen.shadowOffsetY = glow > 0.02 ? 3 : 2.5
+    round(pen, x, y, w, h, r, fill)
+    pen.restore()
+    round(pen, x, y, w, h, r, null, glow > 0.02 ? rgb(glowColor, 0.65) : stroke, glow > 0.02 ? 1.5 : 1)
   }
 
-  function paintTop(pen, time, view) {
-    const [x, y, w, h] = P.topBox
-    panel(pen, P.topBox, BLUE)
-    txt(
-      pen,
-      x + 16,
-      y + 22,
-      P.narrow
-        ? view.L('1. 가상 변이 스캔(ISM) 모의 프로파일', '1. ISM simulated sensitivity profile')
-        : view.L('1. 가상 변이 스캔(ISM): 염기 치환별 예측 발현 변화 (모의 프로파일)', '1. In silico mutagenesis (ISM): simulated sensitivity profile'),
-      1,
-      { size: P.narrow ? 11 : 13, weight: 600, color: BLUE }
-    )
-
-    // Scan cursor progresses across 12 positions between t=1.0 and t=13.0
-    const scanProg = phase(time, 1.0, 13.0)
-    const activeIdx = Math.min(SEQ.length - 1, Math.floor(scanProg * SEQ.length))
-    const scanning = time >= 1.0 && time <= 13.5
-
-    const padL = P.narrow ? 18 : 34
-    const cellGap = P.narrow ? 3 : 8
-    const cellW = P.narrow ? 21 : 46
-    const cellH = 26
-    const seqY = y + 60
-    const totalW = SEQ.length * cellW + (SEQ.length - 1) * cellGap
-    const startX = x + (w - totalW) / 2
-
-    // Highlight E-box motif bracket (indices 3..8)
-    const mX1 = startX + 3 * (cellW + cellGap) - 3
-    const mW = 6 * cellW + 5 * cellGap + 6
-    pen.fillStyle = rgba(TEAL, 0.08)
-    pen.strokeStyle = rgba(TEAL, 0.45)
-    pen.lineWidth = 1
-    pen.setLineDash([3, 3])
-    pen.beginPath()
-    pen.roundRect(mX1, seqY - 8, mW, cellH + 14, 6)
-    pen.fill()
-    pen.stroke()
-    pen.setLineDash([])
-    txt(pen, mX1 + mW / 2, seqY - 14, view.L('전사 인자 결합 모티프 (CACGTG)', 'TF motif (CACGTG)'), 0.92, { size: 11, weight: 600, align: 'center', color: TEAL })
-
-    // Draw 12 DNA base tiles
-    SEQ.forEach((base, i) => {
-      const bx = startX + i * (cellW + cellGap)
-      const isCur = scanning && i === activeIdx
-      const showAlt = isCur && ((time * 3) % 1 > 0.45)
-      const shownBase = showAlt ? ALTS[base] : base
-      const col = BASE_COL[shownBase]
-      pen.fillStyle = isCur ? rgba(MARK, 0.55) : rgba(col, 0.2)
-      pen.strokeStyle = isCur ? rgba(DEEP, 0.98) : rgba(col, 0.88)
-      pen.lineWidth = isCur ? 2 : 1.2
-      pen.beginPath()
-      pen.roundRect(bx, seqY, cellW, cellH, 5)
-      pen.fill()
-      pen.stroke()
-      txt(pen, bx + cellW / 2, seqY + 19, shownBase, 1, { size: P.narrow ? 11 : 13, weight: 700, align: 'center', color: INK })
-    })
-
-    // ISM impact bars underneath each position
-    const barTop = seqY + cellH + 22
-    const barMaxH = P.narrow ? 56 : 56
-    // Baseline
-    pen.strokeStyle = rgba(INK, 0.35)
-    pen.lineWidth = 1
-    pen.beginPath()
-    pen.moveTo(startX - 4, barTop)
-    pen.lineTo(startX + totalW + 4, barTop)
-    pen.stroke()
-    txt(pen, startX, barTop - 5, view.L('변이 시 예측 발현 감소 (아래로 클수록 민감)', 'Predicted expression drop on mutation'), 0.88, { size: 11, color: INK })
-
-    SEQ.forEach((_, i) => {
-      const reveal = clamp((scanProg * SEQ.length - i) / 0.6, 0, 1)
-      if (reveal <= 0) return
-      const bx = startX + i * (cellW + cellGap)
-      const bh = IMPACT[i] * barMaxH * reveal
-      const isCore = i >= 3 && i <= 8
-      const barCol = isCore ? CORAL : BLUE
-      pen.fillStyle = rgba(barCol, isCore ? 0.78 : 0.42)
-      pen.strokeStyle = rgba(barCol, 0.95)
-      pen.lineWidth = 1
-      pen.beginPath()
-      pen.roundRect(bx + 3, barTop + 2, cellW - 6, Math.max(4, bh), 3)
-      pen.fill()
-      pen.stroke()
-    })
-
-    if (P.narrow) {
-      txt(pen, x + w / 2, y + h - 10, view.L('모티프 핵심 자리 치환 시 큰 변화 감지', 'Strong drop at core motif positions'), 0.9, { size: 11, weight: 600, align: 'center', color: CORAL })
-    } else if (time >= 11.5) {
-      const aNote = clamp((time - 11.5) / 0.8, 0, 1)
-      txt(pen, x + w - 22, barTop + barMaxH - 6, view.L('모의 프로파일(상대 민감도)', 'Simulated relative sensitivity'), aNote, { size: 11, align: 'right', color: INK })
+  function setup(view) {
+    const narrow = view.narrow
+    const W = narrow ? 350 : 722
+    const H = narrow ? 604 : 458
+    P = {
+      W, H, narrow, font: view.font, dense: Math.max(2, window.devicePixelRatio || 2),
+      tabs: narrow ? [12, 10, 326, 30] : [14, 12, 694, 32],
+      stage: narrow ? [12, 48, 326, 544] : [14, 52, 694, 394],
     }
   }
 
-  function paintScatter(pen, box, title, subtitle, pts, tint, revealStart, time, view, noteText) {
-    const [x, y, w, h] = box
-    panel(pen, box, tint)
-    const a = clamp((time - revealStart) / 0.9, 0.25, 1)
-    txt(pen, x + 16, y + 23, title, 1, { size: P.narrow ? 11 : 12, weight: 600, color: tint })
-    txt(pen, x + 16, y + 40, subtitle, 0.88, { size: 11, color: INK })
-
-    // Plot area
-    const px = x + 38
-    const py = y + 52
-    const pw = P.narrow ? w - 62 : w - 148
-    const ph = h - (P.narrow ? 78 : 74)
-
-    pen.save()
-    pen.globalAlpha *= a
-    pen.fillStyle = rgba(tint, 0.05)
-    pen.strokeStyle = rgba(INK, 0.35)
-    pen.lineWidth = 1.1
-    pen.fillRect(px, py, pw, ph)
-    pen.strokeRect(px, py, pw, ph)
-
-    // Ideal y=x diagonal
-    pen.strokeStyle = rgba(INK, 0.35)
-    pen.setLineDash([4, 3])
-    pen.beginPath()
-    pen.moveTo(px, py + ph)
-    pen.lineTo(px + pw, py)
-    pen.stroke()
-    pen.setLineDash([])
-
-    // Axis labels (no fabricated numeric ticks)
-    txt(pen, px + pw / 2, py + ph + 15, view.L('모델 예측 (모의)', 'Model pred (sim.)'), 0.85, { size: 11, align: 'center', color: INK })
-    pen.save()
-    pen.translate(px - 14, py + ph / 2)
-    pen.rotate(-Math.PI / 2)
-    txt(pen, 0, 0, view.L('실험 실측', 'Observed'), 0.85, { size: 11, align: 'center', color: INK })
-    pen.restore()
-
-    // Plot points
-    pts.forEach(([vx, vy], i) => {
-      const pa = clamp((time - (revealStart + 0.5 + i * 0.28)) / 0.45, 0, 1)
-      if (pa <= 0) return
-      const cx = px + vx * pw
-      const cy = py + (1 - vy) * ph
-      // Residual line to diagonal
-      const diagY = py + (1 - vx) * ph
-      pen.strokeStyle = rgba(tint, 0.45 * pa)
-      pen.lineWidth = 1.1
-      pen.beginPath()
-      pen.moveTo(cx, cy)
-      pen.lineTo(cx, diagY)
-      pen.stroke()
-      pen.fillStyle = rgba(tint, 0.9 * pa)
-      pen.beginPath()
-      pen.arc(cx, cy, 4.2, 0, Math.PI * 2)
-      pen.fill()
-    })
-
-    // Right-hand callout badge in wide mode
-    if (!P.narrow) {
-      const bx = px + pw + 12
-      const bw = x + w - bx - 12
-      pen.fillStyle = rgba(tint, 0.12)
-      pen.strokeStyle = rgba(tint, 0.65)
-      pen.lineWidth = 1
-      pen.beginPath()
-      pen.roundRect(bx, py + 12, bw, ph - 24, 8)
-      pen.fill()
-      pen.stroke()
-      noteText.forEach((line, li) => {
-        txt(pen, bx + bw / 2, py + 34 + li * 19, line, 1, { size: 11, weight: li === 0 ? 600 : 400, align: 'center', color: li === 0 ? tint : INK })
+  function paintTabs(pen, time) {
+    const [tx, ty, tw, th] = P.tabs
+    const labels = P.narrow
+      ? ['1. DNA 입력', '2. ISM 스캔', '3. 세포주 편향']
+      : ['1. DNA 토큰화와 입력 구조', '2. AlphaGenome 가상 변이 스캔', '3. K562 대 태아 뇌 분포 이동']
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    const gap = 8
+    const w = (tw - gap * 2) / 3
+    labels.forEach((lb, i) => {
+      const x = tx + i * (w + gap)
+      const active = i === cur
+      round(pen, x, ty, w, th, 9, active ? rgb(ACT_COL[i], 0.11) : '#f3f6f8', active ? rgb(ACT_COL[i], 0.72) : '#d8e1e8', active ? 1.5 : 1)
+      text(pen, x + w / 2, ty + th / 2, lb, {
+        size: P.narrow ? 11.2 : 11.6,
+        weight: active ? 700 : 500,
+        align: 'center',
+        color: active ? ACT_COL[i] : SOFT,
       })
+    })
+  }
+
+  function paintStageBg(pen, actIdx) {
+    const [x, y, w, h] = P.stage
+    const grad = pen.createLinearGradient(x, y, x, y + h)
+    if (actIdx === 0) {
+      grad.addColorStop(0, '#f5fcfa'); grad.addColorStop(1, '#ebf6f3')
+    } else if (actIdx === 1) {
+      grad.addColorStop(0, '#f7faff'); grad.addColorStop(1, '#eef3fa')
+    } else {
+      grad.addColorStop(0, '#fffbf3'); grad.addColorStop(1, '#f8f2e6')
     }
+    round(pen, x, y, w, h, 14, grad)
+  }
+
+  /* ---- 1막: DNA 토큰화와 입력 구조 (단일 염기 대 BPE + Evo 2 대 GPN-MSA) ---- */
+  function drawAct1(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const pSplit = phase(time, 0.8, 3.0)
+    const pRight = phase(time, 2.8, 5.2)
+    const pBanner = phase(time, 5.6, 7.2)
+
+    if (!P.narrow) {
+      // 좌측 카드: 같은 9염기 DNA의 단일 염기 대 BPE 토큰화
+      const lx = sx + 18
+      const lw = 322
+      sheet(pen, lx, sy + 16, lw, 308, { r: 12 })
+      art(pen, 'codechart', lx + 34, sy + 46, 28)
+      text(pen, lx + 58, sy + 36, 'DNA 토큰화: 같은 9염기, 다른 시야', { size: 12, weight: 700, color: TEAL_TXT })
+      text(pen, lx + 58, sy + 54, '질문 해상도에 따라 유리한 단위가 달라짐', { size: 11, color: SOFT })
+
+      // 단일 염기 행 (색 막대 + 흰 바탕 DARK_INK 염기 글자)
+      round(pen, lx + 16, sy + 74, lw - 32, 100, 8, '#ffffff', rgb(TEAL_TXT, 0.6), 1.15)
+      text(pen, lx + 26, sy + 90, '단일 염기 (1칸 경계 보존)', { size: 11.2, weight: 700, color: TEAL_TXT })
+      text(pen, lx + lw - 26, sy + 90, '스플라이싱 +0.224', { size: 11, weight: 700, align: 'right', color: DARK_INK })
+      const step = (lw - 64) / TOK_SEQ.length
+      for (let i = 0; i < TOK_SEQ.length; i++) {
+        const ch = TOK_SEQ[i]
+        const cx = lx + 32 + (i + 0.5) * step
+        round(pen, cx - 10, sy + 106, 20, 12, 3, BASE_COL[ch])
+        text(pen, cx, sy + 132, ch, { size: 11.5, weight: 700, align: 'center', font: MONO, color: DARK_INK })
+        if (i < TOK_SEQ.length - 1 && pSplit > 0.1) {
+          pen.strokeStyle = rgb(TEAL_TXT, 0.65 * pSplit); pen.lineWidth = 1.2
+          pen.beginPath(); pen.moveTo(cx + step / 2, sy + 103); pen.lineTo(cx + step / 2, sy + 141); pen.stroke()
+        }
+      }
+      text(pen, lx + lw / 2, sy + 158, '프로모터(+0.029)와 GT/AG 경계 탐지 유리', { size: 11, align: 'center', color: SOFT })
+
+      // DNA BPE 행
+      pen.save(); pen.globalAlpha *= pSplit
+      round(pen, lx + 16, sy + 186, lw - 32, 120, 8, '#ffffff', rgb(NAVY2, 0.65), 1.15)
+      text(pen, lx + 26, sy + 202, 'DNA BPE (긴 서열 압축)', { size: 11.2, weight: 700, color: NAVY })
+      text(pen, lx + lw - 26, sy + 202, 'SARS-CoV-2 +0.073', { size: 11, weight: 700, align: 'right', color: DARK_INK })
+      // 5염기 + 4염기 조각 프레임 (cutX 기준 대칭 배치, 모든 염기 막대 >= 4.3 px 안쪽 여백)
+      const cutX = lx + 32 + 5 * step
+      round(pen, lx + 30, sy + 216, 5 * step - 2, 42, 6, LIGHT_BLUE, rgb(NAVY2, 0.6), 1.1)
+      round(pen, cutX + 2, sy + 216, 4 * step, 42, 6, ROSE, rgb(CORAL_TXT, 0.6), 1.1)
+      for (let i = 0; i < TOK_SEQ.length; i++) {
+        const ch = TOK_SEQ[i]
+        const cx = lx + 32 + (i + 0.5) * step
+        round(pen, cx - 8, sy + 221, 16, 9, 2.5, BASE_COL[ch])
+        text(pen, cx, sy + 244, ch, { size: 11.2, weight: 700, align: 'center', font: MONO, color: DARK_INK })
+      }
+      text(pen, lx + lw / 2, sy + 276, 'JASPAR 전사인자 motif 일치율 1.54%', { size: 11, weight: 700, align: 'center', color: CORAL_TXT })
+      text(pen, lx + lw / 2, sy + 294, '압축 효율과 생물학 기능 단위는 별개', { size: 11, align: 'center', color: SOFT })
+      pen.restore()
+
+      // 우측 카드: Evo 2 대 GPN-MSA 입력 구조와 과제 구분
+      const rx = sx + 354
+      const rw = sw - 372
+      pen.save(); pen.globalAlpha *= pRight
+      sheet(pen, rx, sy + 16, rw, 308, { r: 12, glow: pRight, glowColor: TEAL })
+      text(pen, rx + 18, sy + 36, '모델마다 다른 입력과 평가 과제', { size: 12, weight: 700, color: NAVY })
+      text(pen, rx + 18, sy + 54, '크기보다 무엇을 입력하고 무엇을 쟀는지 구분', { size: 11, color: SOFT })
+
+      // Evo 2 상자
+      round(pen, rx + 16, sy + 74, rw - 32, 100, 8, LIGHT_BLUE, rgb(NAVY2, 0.65), 1.15)
+      text(pen, rx + 26, sy + 92, 'Evo 2 (40B, 9조 염기쌍 단일 염기)', { size: 11.2, weight: 700, color: NAVY })
+      text(pen, rx + 26, sy + 113, '학습: 정답표 없는 다음 염기 예측 (제로샷 가능도)', { size: 11, color: DARK_INK })
+      text(pen, rx + 26, sy + 133, '별도 평가: BRCA1 지도학습 릿지 (0.95 / 0.88)', { size: 11, weight: 700, color: TEAL_TXT })
+      text(pen, rx + 26, sy + 155, 'OpenGenome2 진핵 바이러스 제외 ≠ 안전성 단정', { size: 11, color: CORAL_TXT })
+
+      // GPN-MSA 상자
+      round(pen, rx + 16, sy + 186, rw - 32, 120, 8, MINT, rgb(TEAL_TXT, 0.7), 1.15)
+      text(pen, rx + 26, sy + 204, 'GPN-MSA (0.086B, 90종 진화 정렬)', { size: 11.2, weight: 700, color: TEAL_TXT })
+      // 미니 4행 정렬 바
+      const gx = rx + 26
+      const gy = sy + 220
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 10; c++) {
+          const cons = c >= 3 && c <= 6
+          round(pen, gx + c * 11, gy + r * 8.5, 9.5, 6.5, 1.5, cons ? TEAL : '#cbd5e1')
+        }
+      }
+      text(pen, rx + 148, sy + 230, '90종 MSA 정렬 입력', { size: 11, weight: 700, color: DARK_INK })
+      text(pen, rx + 148, sy + 248, 'NT-2.5B 대비 ClinVar 우세', { size: 11, color: TEAL_TXT })
+      text(pen, rx + 26, sy + 275, 'MSA 제거 소거 실험에서 성능이 가장 크게 하락', { size: 11, weight: 700, color: DARK_INK })
+      text(pen, rx + 26, sy + 294, '보존 여부 다음 질문: 어느 세포에서 발현이 바뀔까?', { size: 11, color: NAVY })
+      pen.restore()
+
+      pen.save(); pen.globalAlpha *= pBanner
+      sheet(pen, sx + 18, sy + 336, sw - 36, 44, { r: 10, fill: '#fff', stroke: rgb(TEAL_TXT, 0.55) })
+      text(pen, sx + sw / 2, sy + 358, '토큰화 해상도와 다종 진화 정렬 입력, 그리고 학습과 평가 과제를 나누어 읽어야 한다', {
+        size: 11.4, weight: 700, align: 'center', color: INK,
+      })
+      pen.restore()
+    } else {
+      // 모바일 1막
+      const cx = sx + 10
+      const cw = sw - 20
+      sheet(pen, cx, sy + 10, cw, 232, { r: 10 })
+      art(pen, 'codechart', cx + 26, sy + 36, 24)
+      text(pen, cx + 48, sy + 29, 'DNA 토큰화: 단일 염기 대 BPE', { size: 11.4, weight: 700, color: TEAL_TXT })
+      text(pen, cx + 48, sy + 46, '과제 해상도에 따라 유불리가 갈림', { size: 11, color: SOFT })
+
+      round(pen, cx + 12, sy + 64, cw - 24, 76, 7, '#fff', rgb(TEAL_TXT, 0.65), 1.1)
+      text(pen, cx + 20, sy + 80, '단일 염기: 스플라이싱 +0.224', { size: 11, weight: 700, color: TEAL_TXT })
+      const step = (cw - 48) / TOK_SEQ.length
+      for (let i = 0; i < TOK_SEQ.length; i++) {
+        const ch = TOK_SEQ[i]
+        const bx = cx + 24 + (i + 0.5) * step
+        round(pen, bx - 9, sy + 95, 18, 10, 2.5, BASE_COL[ch])
+        text(pen, bx, sy + 120, ch, { size: 11, weight: 700, align: 'center', font: MONO, color: DARK_INK })
+      }
+
+      pen.save(); pen.globalAlpha *= pSplit
+      round(pen, cx + 12, sy + 150, cw - 24, 80, 7, '#fff', rgb(NAVY2, 0.65), 1.1)
+      text(pen, cx + 20, sy + 166, 'DNA BPE: SARS-CoV-2 +0.073', { size: 11, weight: 700, color: NAVY })
+      text(pen, cx + 20, sy + 188, '긴 서열 문맥 압축에 유리', { size: 11, color: DARK_INK })
+      text(pen, cx + 20, sy + 210, 'JASPAR motif 일치 1.54%', { size: 11, weight: 700, color: CORAL_TXT })
+      pen.restore()
+
+      pen.save(); pen.globalAlpha *= pRight
+      sheet(pen, cx, sy + 252, cw, 224, { r: 10, glow: pRight, glowColor: TEAL })
+      text(pen, cx + 14, sy + 272, '입력 구조와 평가 과제 분리', { size: 11.4, weight: 700, color: NAVY })
+      round(pen, cx + 12, sy + 290, cw - 24, 84, 7, LIGHT_BLUE, rgb(NAVY2, 0.65), 1.1)
+      text(pen, cx + 20, sy + 308, 'Evo 2 (40B 단일 염기)', { size: 11, weight: 700, color: NAVY })
+      text(pen, cx + 20, sy + 330, '제로샷 가능도 ≠ 지도학습 분류기', { size: 11, color: DARK_INK })
+      text(pen, cx + 20, sy + 352, 'BRCA1 릿지 분류기 0.95 / 0.88', { size: 11, weight: 700, color: TEAL_TXT })
+
+      round(pen, cx + 12, sy + 382, cw - 24, 82, 7, MINT, rgb(TEAL_TXT, 0.7), 1.1)
+      text(pen, cx + 20, sy + 400, 'GPN-MSA (0.086B, 90종 정렬)', { size: 11, weight: 700, color: TEAL_TXT })
+      text(pen, cx + 20, sy + 422, 'NT-2.5B 대비 ClinVar 우세', { size: 11, color: DARK_INK })
+      text(pen, cx + 20, sy + 444, 'MSA 제거 소거 실험서 성능 급락', { size: 11, weight: 700, color: CORAL_TXT })
+      pen.restore()
+
+      pen.save(); pen.globalAlpha *= pBanner
+      sheet(pen, cx, sy + 488, cw, 46, { r: 9, fill: '#fff', stroke: rgb(TEAL_TXT, 0.55) })
+      text(pen, cx + cw / 2, sy + 511, '입력 구조와 평가 과제를 구분해 읽는다', { size: 11.2, weight: 700, align: 'center', color: INK })
+      pen.restore()
+    }
+  }
+
+  /* ---- 2막: AlphaGenome 가상 변이 스캔 (ISM, GTAAACAT -> GTAGACAT) ---- */
+  function drawAct2(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const t = time - CUT1
+    const pScan = phase(t, 0.5, 6.2)
+    const activeIdx = Math.min(ISM_REF.length - 1, Math.floor(pScan * ISM_REF.length))
+    const scanning = t >= 0.4 && t <= 6.8
+    const pRight = phase(t, 4.4, 6.4)
+    const pFoot = phase(t, 6.2, 7.6)
+
+    if (!P.narrow) {
+      // 상단: 8염기 DNA 가상 변이 스캔 스트립
+      sheet(pen, sx + 18, sy + 14, sw - 36, 126, { r: 12 })
+      text(pen, sx + 36, sy + 34, 'AlphaGenome 가상 변이 스캔 (ISM): 한 염기씩 치환해 출력 변화 계산', { size: 12, weight: 700, color: NAVY })
+      const pHitLabel = phase(pScan, 0.38, 0.44)
+      text(pen, sx + sw - 36, sy + 34, '4번 염기 A → G 치환', { size: 11, weight: 700, align: 'right', color: CORAL_TXT, alpha: pHitLabel })
+
+      const stripX = sx + 36
+      const stripW = sw - 72
+      const step = stripW / ISM_REF.length
+      for (let i = 0; i < ISM_REF.length; i++) {
+        const refB = ISM_REF[i]
+        const isHit = i === 3 && pScan >= 0.42
+        const isCur = scanning && i === activeIdx
+        const shownB = isHit ? 'G' : (isCur ? ISM_ALT[refB] : refB)
+        const bx = stripX + i * step
+        const cx = bx + step / 2
+        const tileBg = isHit ? ROSE : (isCur ? CREAM : '#ffffff')
+        const tileStroke = isHit ? rgb(CORAL_TXT, 0.85) : (isCur ? rgb(AMBER_TXT, 0.85) : '#cbd5e1')
+        round(pen, bx + 4, sy + 52, step - 8, 72, 7, tileBg, tileStroke, isHit || isCur ? 1.8 : 1)
+        // 표준 DNA 염기 색 막대 (상단) + 흰/옅은 바탕 위 DARK_INK 염기 글자 (17.85:1)
+        round(pen, cx - 22, sy + 60, 44, 14, 3.5, BASE_COL[shownB])
+        text(pen, cx, sy + 92, shownB, { size: 14, weight: 700, align: 'center', font: MONO, color: DARK_INK })
+        text(pen, cx, sy + 112, `${i + 1}번`, { size: 11, weight: isHit ? 700 : 500, align: 'center', color: isHit ? CORAL_TXT : SOFT })
+      }
+
+      // 하단 좌측: 염기 위치별 ISM 영향 점수 (모의 프로파일)
+      const lx = sx + 18
+      const lw = 382
+      sheet(pen, lx, sy + 150, lw, 174, { r: 12 })
+      text(pen, lx + 18, sy + 170, '염기 위치별 예측 출력 변화 (모의 프로파일)', { size: 11.8, weight: 700, color: NAVY })
+      text(pen, lx + lw - 18, sy + 170, '아래로 클수록 민감', { size: 11, align: 'right', color: SOFT })
+
+      const bx0 = lx + 26
+      const bw = lw - 52
+      const bStep = bw / ISM_REF.length
+      const baseLine = sy + 198
+      const maxH = 92
+      pen.strokeStyle = '#334155'; pen.lineWidth = 1.2
+      pen.beginPath(); pen.moveTo(bx0, baseLine); pen.lineTo(bx0 + bw, baseLine); pen.stroke()
+
+      for (let i = 0; i < ISM_REF.length; i++) {
+        const rev = clamp((pScan * ISM_REF.length - i) / 0.6, 0, 1)
+        if (rev <= 0) continue
+        const cx = bx0 + (i + 0.5) * bStep
+        const bh = ISM_SCORES[i] * maxH * rev
+        const isPeak = i === 3
+        round(pen, cx - 12, baseLine + 2, 24, Math.max(5, bh), 3, isPeak ? CORAL_TXT : NAVY2)
+        if (isPeak && rev > 0.7) {
+          text(pen, cx + 18, baseLine + bh - 8, '출력 급감 (4번)', { size: 11, weight: 700, color: CORAL_TXT })
+        }
+      }
+      text(pen, lx + lw / 2, sy + 308, '기준 서열과 변이 서열의 모델 출력 차이를 계산', { size: 11, align: 'center', color: SOFT })
+
+      // 하단 우측: AlphaGenome 출력과 실험 우선순위 (tubes 부품)
+      const rx = sx + 412
+      const rw = sw - 430
+      pen.save(); pen.globalAlpha *= pRight
+      sheet(pen, rx, sy + 150, rw, 174, { r: 12, glow: pRight, glowColor: TEAL })
+      art(pen, 'tubes', rx + 34, sy + 182, 30)
+      text(pen, rx + 58, sy + 174, '예측 대상과 활용', { size: 11.8, weight: 700, color: TEAL_TXT })
+      text(pen, rx + 58, sy + 192, '구체적 세포 측정값 예측', { size: 11, color: SOFT })
+
+      round(pen, rx + 16, sy + 210, rw - 32, 46, 7, MINT, rgb(TEAL_TXT, 0.7), 1.1)
+      text(pen, rx + 26, sy + 226, '전사체 발현량 + 열린 염색질', { size: 11, weight: 700, color: TEAL_TXT })
+      text(pen, rx + 26, sy + 244, '긴 DNA를 다중 해상도로 처리', { size: 11, color: DARK_INK })
+
+      round(pen, rx + 16, sy + 264, rw - 32, 46, 7, CREAM, rgb(AMBER_TXT, 0.7), 1.1)
+      text(pen, rx + 26, sy + 280, 'noncoding 후보 우선순위 선별', { size: 11, weight: 700, color: AMBER_TXT })
+      text(pen, rx + 26, sy + 298, '후보 제시일 뿐 인과 확정 아님', { size: 11, color: DARK_INK })
+      pen.restore()
+
+      pen.save(); pen.globalAlpha *= pFoot
+      sheet(pen, sx + 18, sy + 336, sw - 36, 44, { r: 10, fill: '#fff', stroke: rgb(NAVY2, 0.55) })
+      text(pen, sx + sw / 2, sy + 358, 'ISM은 변이 전후 출력 차이로 실험 후보를 좁히지만 어느 세포에서 잰 점수인지 확인해야 한다', {
+        size: 11.3, weight: 700, align: 'center', color: INK,
+      })
+      pen.restore()
+    } else {
+      // 모바일 2막
+      const cx = sx + 10
+      const cw = sw - 20
+      sheet(pen, cx, sy + 10, cw, 224, { r: 10 })
+      text(pen, cx + 14, sy + 30, 'AlphaGenome ISM 스캔 (모의)', { size: 11.4, weight: 700, color: NAVY })
+      const pHitLabel = phase(pScan, 0.38, 0.44)
+      text(pen, cx + cw - 14, sy + 30, '4번 A → G', { size: 11, weight: 700, align: 'right', color: CORAL_TXT, alpha: pHitLabel })
+
+      const stripX = cx + 12
+      const stripW = cw - 24
+      const step = stripW / ISM_REF.length
+      for (let i = 0; i < ISM_REF.length; i++) {
+        const refB = ISM_REF[i]
+        const isHit = i === 3 && pScan >= 0.42
+        const isCur = scanning && i === activeIdx
+        const shownB = isHit ? 'G' : (isCur ? ISM_ALT[refB] : refB)
+        const bx = stripX + i * step
+        const midX = bx + step / 2
+        round(pen, bx + 2, sy + 48, step - 4, 52, 5, isHit ? ROSE : (isCur ? CREAM : '#fff'), isHit ? rgb(CORAL_TXT, 0.8) : '#cbd5e1', isHit ? 1.5 : 1)
+        round(pen, midX - 11, sy + 54, 22, 11, 2.5, BASE_COL[shownB])
+        text(pen, midX, sy + 81, shownB, { size: 12, weight: 700, align: 'center', font: MONO, color: DARK_INK })
+      }
+
+      const baseLine = sy + 114
+      const maxH = 82
+      pen.strokeStyle = '#334155'; pen.lineWidth = 1.1
+      pen.beginPath(); pen.moveTo(stripX, baseLine); pen.lineTo(stripX + stripW, baseLine); pen.stroke()
+      for (let i = 0; i < ISM_REF.length; i++) {
+        const rev = clamp((pScan * ISM_REF.length - i) / 0.6, 0, 1)
+        if (rev <= 0) continue
+        const midX = stripX + (i + 0.5) * step
+        const bh = ISM_SCORES[i] * maxH * rev
+        round(pen, midX - 9, baseLine + 2, 18, Math.max(4, bh), 2.5, i === 3 ? CORAL_TXT : NAVY2)
+      }
+      text(pen, cx + cw / 2, sy + 216, '4번 염기 치환 시 예측 출력 급감', { size: 11, weight: 700, align: 'center', color: CORAL_TXT })
+
+      pen.save(); pen.globalAlpha *= pRight
+      sheet(pen, cx, sy + 244, cw, 234, { r: 10, glow: pRight, glowColor: TEAL })
+      art(pen, 'tubes', cx + 28, sy + 274, 26)
+      text(pen, cx + 52, sy + 266, '예측 대상과 실험 우선순위', { size: 11.4, weight: 700, color: TEAL_TXT })
+      text(pen, cx + 52, sy + 284, '변이 전후 세포 측정값 비교', { size: 11, color: SOFT })
+
+      round(pen, cx + 12, sy + 306, cw - 24, 68, 7, MINT, rgb(TEAL_TXT, 0.7), 1.1)
+      text(pen, cx + 20, sy + 328, '발현량과 열린 염색질 변화 예측', { size: 11.1, weight: 700, color: TEAL_TXT })
+      text(pen, cx + 20, sy + 352, 'noncoding 후보 실험 우선순위 선별', { size: 11, color: DARK_INK })
+
+      round(pen, cx + 12, sy + 386, cw - 24, 72, 7, CREAM, rgb(AMBER_TXT, 0.7), 1.1)
+      text(pen, cx + 20, sy + 410, '어느 세포에서 잰 점수인가?', { size: 11.1, weight: 700, color: AMBER_TXT })
+      text(pen, cx + 20, sy + 436, 'ISM만으로 환자 인과 확정 불가', { size: 11, color: DARK_INK })
+      pen.restore()
+
+      pen.save(); pen.globalAlpha *= pFoot
+      sheet(pen, cx, sy + 488, cw, 46, { r: 9, fill: '#fff', stroke: rgb(NAVY2, 0.55) })
+      text(pen, cx + cw / 2, sy + 511, 'ISM은 실험 우선순위를 좁히는 계산 점수다', { size: 11.1, weight: 700, align: 'center', color: INK })
+      pen.restore()
+    }
+  }
+
+  /* ---- 3막: 자료가 많은 곳 (K562) 대 답을 알고 싶은 곳 (태아 뇌) + 18장 연결 ---- */
+  function drawScatter(pen, gx, gy, gw, gh, pts, col, rev, noteTop, noteBot) {
+    round(pen, gx, gy, gw, gh, 6, '#ffffff', '#cbd5e1', 1.1)
+    pen.strokeStyle = '#334155'; pen.lineWidth = 1.1
+    pen.beginPath(); pen.moveTo(gx, gy); pen.lineTo(gx, gy + gh); pen.lineTo(gx + gw, gy + gh); pen.stroke()
+
+    pen.save()
+    pen.strokeStyle = rgb(NAVY2, 0.45); pen.lineWidth = 1.3; pen.setLineDash([4, 3])
+    pen.beginPath(); pen.moveTo(gx + 8, gy + gh - 8); pen.lineTo(gx + gw - 8, gy + 8); pen.stroke()
+    pen.restore()
+
+    pts.forEach(([vx, vy], i) => {
+      const pa = clamp((rev * pts.length - i) / 0.7, 0, 1)
+      if (pa <= 0) return
+      const px = gx + 10 + vx * (gw - 20)
+      const py = gy + gh - 10 - vy * (gh - 20)
+      const diagY = gy + gh - 10 - vx * (gh - 20)
+      pen.strokeStyle = rgb(col, 0.45 * pa); pen.lineWidth = 1.2
+      pen.beginPath(); pen.moveTo(px, py); pen.lineTo(px, diagY); pen.stroke()
+      pen.fillStyle = rgb(col, 0.9 * pa); pen.strokeStyle = '#0f172a'; pen.lineWidth = 0.7
+      pen.beginPath(); pen.arc(px, py, 4.0, 0, Math.PI * 2); pen.fill(); pen.stroke()
+    })
+    text(pen, gx + 8, gy + 13, noteTop, { size: 11, weight: 700, color: NAVY })
+    text(pen, gx + gw - 8, gy + gh - 11, noteBot, { size: 11, weight: 700, align: 'right', color: col })
+    text(pen, gx + gw / 2, gy + gh + 11, '모델 예측 (모의)', { size: 11, weight: 600, align: 'center', color: SOFT })
+    pen.save()
+    pen.translate(gx - 12, gy + gh / 2)
+    pen.rotate(-Math.PI / 2)
+    text(pen, 0, 0, '실험 실측', { size: 11, weight: 600, align: 'center', color: SOFT })
     pen.restore()
   }
 
-  function paint(pen, time, view) {
-    const { W, H, bar } = P
-    pen.fillStyle = '#e9eeee'
+  function drawAct3(pen, time) {
+    const [sx, sy, sw] = P.stage
+    const t = time - CUT2
+    const pHead = phase(t, 0.2, 1.2)
+    const pLeft = phase(t, 0.7, 2.5)
+    const pRight = phase(t, 2.2, 4.2)
+    const pBridge = phase(t, 4.0, 5.2)
+
+    if (!P.narrow) {
+      pen.save(); pen.globalAlpha *= pHead
+      sheet(pen, sx + 18, sy + 14, sw - 36, 40, { r: 10, fill: '#fff', stroke: rgb(AMBER_TXT, 0.55) })
+      text(pen, sx + sw / 2, sy + 34, '같은 자리의 ISM 점수라도 자료가 많은 세포주와 답을 알고 싶은 표적 조직은 환경이 다르다', {
+        size: 11.3, weight: 700, align: 'center', color: INK,
+      })
+      pen.restore()
+
+      // 좌측: 자료가 많은 곳 (K562 백혈병 세포주)
+      const lx = sx + 18
+      const lw = 318
+      pen.save(); pen.globalAlpha *= pLeft
+      sheet(pen, lx, sy + 64, lw, 256, { r: 12 })
+      text(pen, lx + 18, sy + 86, '자료가 많은 곳: K562 백혈병 세포주', { size: 11.8, weight: 700, color: TEAL_TXT })
+      text(pen, lx + 18, sy + 104, 'ChIP-seq, ATAC-seq, RNA-seq 측정 집중', { size: 11, color: SOFT })
+
+      drawScatter(pen, lx + 34, sy + 118, lw - 54, 120, K562_PTS, TEAL_TXT, pLeft, '점 하나 = 조절 부위 (모의)', '세포주 내 경향')
+      round(pen, lx + 18, sy + 264, lw - 36, 46, 8, MINT, rgb(TEAL_TXT, 0.7), 1.1)
+      text(pen, lx + lw / 2, sy + 279, '자료가 많아도 다른 조직 정확도는 별개', { size: 11, weight: 700, align: 'center', color: TEAL_TXT })
+      text(pen, lx + lw / 2, sy + 297, '표준 암세포주 환경의 열린 염색질 반영', { size: 11, align: 'center', color: DARK_INK })
+      pen.restore()
+
+      // 우측: 답을 알고 싶은 곳 (태아 뇌와 1차 조직) + verify 부품
+      const rx = sx + 350
+      const rw = sw - 368
+      pen.save(); pen.globalAlpha *= pRight
+      sheet(pen, rx, sy + 64, rw, 256, { r: 12, glow: pRight, glowColor: CORAL_TXT })
+      art(pen, 'verify', rx + 32, sy + 88, 22)
+      text(pen, rx + 52, sy + 82, '답을 알고 싶은 곳: 태아 뇌와 1차 조직', { size: 11.8, weight: 700, color: CORAL_TXT })
+      text(pen, rx + 52, sy + 100, '염색질 상태와 전사인자 조합이 달라짐', { size: 11, color: SOFT })
+
+      drawScatter(pen, rx + 34, sy + 118, rw - 54, 120, BRAIN_PTS, CORAL_TXT, pRight, '점 하나 = 조절 부위 (모의)', '분포 이동 간극')
+      round(pen, rx + 18, sy + 264, rw - 36, 46, 8, ROSE, rgb(CORAL_TXT, 0.72), 1.15)
+      text(pen, rx + rw / 2, sy + 279, '같은 DNA라도 세포 환경이 바뀌면 오차 확대', { size: 11, weight: 700, align: 'center', color: CORAL_TXT })
+      text(pen, rx + rw / 2, sy + 297, '표적 조직과 오가노이드 실험 검증이 필수', { size: 11, align: 'center', color: DARK_INK })
+      pen.restore()
+
+      // 하단 18장 연결 띠 (NAVY2 + WHITE, 7.46:1)
+      pen.save(); pen.globalAlpha *= pBridge
+      sheet(pen, sx + 18, sy + 332, sw - 36, 48, { r: 10, fill: NAVY2, stroke: rgb(NAVY, 0.9) })
+      text(pen, sx + sw / 2, sy + 356, 'DNA 서열이 같아도 세포마다 활성화된 유전자는 다르다. 세포 상태까지 학습하면 어떨까?', {
+        size: 11.5, weight: 700, align: 'center', color: WHITE,
+      })
+      pen.restore()
+    } else {
+      // 모바일 3막
+      const cx = sx + 10
+      const cw = sw - 20
+      pen.save(); pen.globalAlpha *= pHead
+      sheet(pen, cx, sy + 10, cw, 38, { r: 9, fill: '#fff', stroke: rgb(AMBER_TXT, 0.55) })
+      text(pen, cx + cw / 2, sy + 29, '자료가 많은 세포주 대 답을 알고 싶은 조직', { size: 11.2, weight: 700, align: 'center', color: INK })
+      pen.restore()
+
+      pen.save(); pen.globalAlpha *= pLeft
+      sheet(pen, cx, sy + 56, cw, 194, { r: 10 })
+      text(pen, cx + 14, sy + 74, '자료가 많은 곳: K562 세포주', { size: 11.3, weight: 700, color: TEAL_TXT })
+      drawScatter(pen, cx + 28, sy + 90, cw - 42, 108, K562_PTS, TEAL_TXT, pLeft, '조절 부위 (모의)', '세포주 내 경향')
+      text(pen, cx + cw / 2, sy + 234, '자료가 많아도 다른 조직 정확도는 별개', { size: 11, weight: 700, align: 'center', color: TEAL_TXT })
+      pen.restore()
+
+      pen.save(); pen.globalAlpha *= pRight
+      sheet(pen, cx, sy + 258, cw, 200, { r: 10, glow: pRight, glowColor: CORAL_TXT })
+      art(pen, 'verify', cx + 26, sy + 282, 22)
+      text(pen, cx + 48, sy + 276, '답을 알고 싶은 곳: 태아 뇌와 1차 조직', { size: 11.2, weight: 700, color: CORAL_TXT })
+      text(pen, cx + 48, sy + 292, '열린 염색질과 전사인자 차이', { size: 11, color: SOFT })
+      drawScatter(pen, cx + 28, sy + 306, cw - 42, 104, BRAIN_PTS, CORAL_TXT, pRight, '조절 부위 (모의)', '분포 이동 간극')
+      text(pen, cx + cw / 2, sy + 444, '표적 조직 실험 검증 없이는 인과 미확정', { size: 11, weight: 700, align: 'center', color: CORAL_TXT })
+      pen.restore()
+
+      // 모바일 18장 연결 띠 (64 px, 2줄 래핑)
+      pen.save(); pen.globalAlpha *= pBridge
+      sheet(pen, cx, sy + 468, cw, 64, { r: 9, fill: NAVY2, stroke: rgb(NAVY, 0.9) })
+      text(pen, cx + cw / 2, sy + 490, 'DNA 서열이 같아도 세포마다 유전자 활성은 다르다.', { size: 11.1, weight: 700, align: 'center', color: WHITE })
+      text(pen, cx + cw / 2, sy + 512, '세포의 현재 상태까지 학습하면 어떨까?', { size: 11.1, weight: 700, align: 'center', color: WHITE })
+      pen.restore()
+    }
+  }
+
+  function paint(pen, time) {
+    const { W, H } = P
+    pen.fillStyle = '#ffffff'
     pen.fillRect(0, 0, W, H)
 
-    paintTop(pen, time, view)
+    const cur = time < CUT1 ? 0 : time < CUT2 ? 1 : 2
+    paintTabs(pen, time)
+    paintStageBg(pen, cur)
 
-    paintScatter(
-      pen,
-      P.leftBox,
-      view.L('2A. 학습 환경 내부: K562 백혈병 세포주', '2A. In-distribution: K562 cell line'),
-      view.L('대량 측정 데이터가 집중된 표준 세포주', 'Data-rich standard leukemia line'),
-      K562_PTS,
-      GREEN,
-      13.5,
-      time,
-      view,
-      [
-        view.L('분포 일치', 'Same context'),
-        view.L('염색질 열림', 'Chromatin match'),
-        view.L('예측과 실측', 'Tight fit to'),
-        view.L('높은 일치도', 'observed data'),
-      ]
-    )
+    const a = [
+      1 - phase(time, CUT1 - 0.35, CUT1 + 0.1),
+      phase(time, CUT1 - 0.1, CUT1 + 0.35) * (1 - phase(time, CUT2 - 0.35, CUT2 + 0.1)),
+      phase(time, CUT2 - 0.1, CUT2 + 0.35),
+    ]
+    const drawers = [drawAct1, drawAct2, drawAct3]
+    pen.save()
+    const [x, y, w, h] = P.stage
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.clip()
+    drawers.forEach((fn, i) => {
+      if (a[i] <= 0.004) return
+      pen.save()
+      pen.globalAlpha = a[i]
+      fn(pen, time)
+      pen.restore()
+    })
+    pen.restore()
 
-    paintScatter(
-      pen,
-      P.rightBox,
-      view.L('2B. 분포 이동: 태아 뇌 신경세포 인핸서', '2B. Distribution shift: fetal brain neuron'),
-      view.L('열린 염색질과 전사 인자 조합이 다른 조직', 'Distinct chromatin & TF regulators'),
-      BRAIN_PTS,
-      CORAL,
-      18.5,
-      time,
-      view,
-      [
-        view.L('분포 이동', 'Context shift'),
-        view.L('세포 맥락 변경', 'New TF set'),
-        view.L('같은 DNA라도', 'Same DNA,'),
-        view.L('예측 오차 급증', 'large error'),
-      ]
-    )
-
-    panel(pen, bar, TEAL)
-    const msg = P.narrow
-      ? time < 13.5
-        ? view.L('ISM은 각 염기를 바꿔 민감한 모티프를 찾는다', 'ISM scans each base to locate sensitive motifs')
-        : time < 19.0
-          ? view.L('학습 세포주 K562에서는 예측과 실측이 잘 맞는다', 'Predictions match well inside K562')
-          : view.L('태아 뇌로 옮기면 세포 맥락 차이로 오차가 커진다', 'Shifting to fetal brain widens prediction error')
-      : time < 13.5
-        ? view.L('가상 변이 스캔(ISM)은 서열의 한 염기씩 바꿔 모델이 어떤 조절 모티프에 민감한지 가려낸다', 'In silico mutagenesis mutates one base at a time to map sensitive regulatory motifs')
-        : time < 19.0
-          ? view.L('데이터가 풍부한 K562 세포주 안에서는 예측과 실측이 대각선에 가깝게 모인다 (모의 데이터)', 'Inside data-rich K562 cells, predicted and observed effects track closely (simulated)')
-          : view.L('같은 DNA라도 K562에서 태아 뇌 신경세포로 옮기면 분포 이동이 생겨 외부 조직 검증이 필수다', 'Even for identical DNA, moving from K562 to fetal brain causes distribution shift')
-    txt(pen, bar[0] + bar[2] / 2, bar[1] + bar[3] * 0.58, msg, 1, { size: P.narrow ? 11 : 12, weight: 600, align: 'center', color: TEAL })
+    pen.strokeStyle = '#d4dfe1'
+    pen.lineWidth = 1
+    pen.beginPath()
+    pen.roundRect(x, y, w, h, 14)
+    pen.stroke()
   }
 
   conceptAnimation({
     seconds: END,
-    size: ({ narrow }) => (narrow ? [350, 660] : [722, 476]),
+    size: ({ narrow }) => (narrow ? [350, 604] : [722, 458]),
     setup,
     paint,
-    caption(time, { L }) {
-      if (time < 13.5) return L('DNA 조절 서열에서 한 염기씩 가상 치환해 본다고 가정해 보자. 가상 변이 스캔(ISM)은 전사 인자 결합 모티프(CACGTG) 핵심 자리를 건드릴 때 예측 발현이 크게 떨어지는 지점을 찾아낸다.', 'Suppose we mutate a regulatory DNA sequence one base at a time. In silico mutagenesis (ISM) pinpoints sensitive core positions inside a transcription-factor motif.')
-      if (time < 19.0) return L('모델이 대규모로 학습한 K562 백혈병 세포주 안에서는 예측과 실측이 대각선 부근에 가깝게 모인다(모의 프로파일).', 'Inside the data-rich K562 cell line used for training, predictions and observations align near the diagonal (simulated profile).')
-      return L('그러나 같은 DNA 서열이라도 염색질 상태와 전사 인자가 다른 태아 뇌 신경세포 인핸서로 옮겨 가면 분포 이동 때문에 오차가 벌어진다. 세포주 점수만 보고 임상 조직 성능을 단정해서는 안 된다.', 'Yet moving the same DNA sequence to fetal brain neurons introduces distribution shift because chromatin and transcription factors differ, so cell-line accuracy cannot guarantee tissue transfer.')
+    caption(time) {
+      if (time < CUT1) {
+        return 'DNA 서열은 띄어쓰기가 없어 단일 염기 대 BPE 토큰화와 Evo 2 단일 서열 대 GPN-MSA 다종 정렬처럼 입력 구조와 평가 과제를 구분해 읽어야 한다.'
+      }
+      if (time < CUT2) {
+        return 'AlphaGenome 가상 변이 스캔(ISM)은 기준 서열의 염기를 한 글자씩 바꾸어 변이 전후 발현량과 열린 염색질 출력 변화로 실험 후보 우선순위를 매긴다.'
+      }
+      return '공개 자료가 몰린 K562 백혈병 세포주에서 답을 알고 싶은 태아 뇌 신경세포와 1차 조직으로 옮기면 세포 환경 차이 때문에 분포 이동 간극이 생긴다.'
     },
-    alt: ({ L }) =>
-      L(
-        '상단의 12bp 조절 DNA 서열에서 CACGTG 모티프의 각 염기를 치환해 민감도를 계산하는 가상 변이 스캔(ISM) 모의 프로파일과, 하단의 K562 세포주 내부 일치도 대 태아 뇌 신경세포 분포 이동 오차 비교',
-        'Top: simulated in silico mutagenesis (ISM) scanning a 12bp DNA sequence across a CACGTG motif. Bottom: tight prediction fit in K562 cells versus wide distribution-shift error in fetal brain neurons.'
-      ),
+    alt: () => 'DNA 토큰화, AlphaGenome 가상 변이 스캔(ISM), 그리고 K562 대 태아 뇌 세포 분포 이동',
   })
 })()
 </script>
